@@ -1,10 +1,14 @@
-torch
-transformers
-datasets
-peft
-trl
-accelerate
-sentence-transformers
-sqlglot
-pandas
-pytest
+# Tested together on Python 3.12. Upgrade a version only after checking that
+# `python -m pytest` still passes, and say so in the PR.
+# For a CUDA build of torch, use the install command from
+# https://pytorch.org/get-started/locally/ with the same version number.
+torch==2.15.0
+transformers==5.26.0
+datasets==5.2.0
+peft==0.22.0
+trl==1.19.0
+accelerate==1.16.0
+sentence-transformers==6.3.0
+sqlglot==30.38.0
+pandas==3.1.2
+pytest==9.2.0
