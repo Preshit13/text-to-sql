@@ -1,6 +1,14 @@
 # data/
 
-Holds the raw datasets and SQLite databases. Everything in this folder except this README is git-ignored. Each team member downloads the data locally.
+Holds the raw datasets, their SQLite databases, and the converted files in the shared format. Everything in this folder except this README is git-ignored. Each team member downloads the data locally.
+
+We use three datasets:
+
+| Dataset | What we use it for |
+|---------|--------------------|
+| Spider  | Training and evaluation (dev set) |
+| BIRD    | Training and evaluation (dev set); each question comes with an evidence hint |
+| AmbiQT  | Evaluating the ambiguity check; ambiguous questions built from Spider, each with two valid SQL queries |
 
 ## Quick setup
 
