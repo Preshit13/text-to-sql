@@ -8,3 +8,6 @@ sentence-transformers
 sqlglot
 pandas
 pytest
+sqlparse
+nltk
+gdown
