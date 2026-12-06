@@ -67,7 +67,7 @@ Wherever you train, start the run from a config file in `configs/`, so it can be
 - **Interface:** every approach subclasses `TextToSQLModel` and implements `predict(question, db_id, evidence=None, num_candidates=1) -> list[str]`.
 - **Configs:** each run comes from a YAML file in `configs/`. The default seed is 42.
 - **Results:** every reported number goes in as a row in `results/results.csv`, and is produced by the shared harness in `eval/`.
-- **Data:** every approach reads the shared JSONL format described in [common/README.md](common/README.md#shared-data-format).
+- **Data:** every approach reads the shared JSONL format described in [data/README.md](data/README.md#shared-format-dataprocessedjsonl). Load files and find databases with `common/paths.py` and `common/io_utils.py`.
 - **Schema text:** build model input from a schema with `common/schema.py`, so all approaches see the same format.
 - **Not committed:** datasets, checkpoints, model weights, and `outputs/`. These are git-ignored.
 
