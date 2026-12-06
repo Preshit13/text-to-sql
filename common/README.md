@@ -7,33 +7,8 @@ Interfaces and utilities that every approach depends on.
 
 Put code here only if all three approaches use it. Keep it small and stable. Changes to the interface affect everyone, so discuss them with the team before merging.
 
-## Shared data format
-
-Spider, BIRD, and AmbiQT are converted into one JSONL format, so every approach and the eval harness read the same records. Each line of a file in `data/processed/` is one example:
-
-| field      | type            | meaning                                                              |
-|------------|-----------------|----------------------------------------------------------------------|
-| `id`       | string          | unique across all datasets and splits                                |
-| `dataset`  | string          | `spider`, `bird`, or `ambiqt`                                        |
-| `db_id`    | string          | the database id; use it with `schema.database_path` to find the file |
-| `question` | string          | the natural-language question                                        |
-| `evidence` | string or null  | BIRD's external knowledge hint; `null` for Spider and AmbiQT         |
-| `gold_sql` | string          | the reference SQL query                                              |
-| `split`    | string          | `train`, `validation`, or `dev`                                      |
-
-Splits:
-
-- `train`: the official training set, minus the validation slice.
-- `validation`: a small slice held out from `train` (seed 42) for model selection and early stopping.
-- `dev`: the official dev set. This is our test set: final numbers in `results/results.csv` come from it, so do not tune on it.
-
-Example record:
-
-```json
-{"id": "spider_dev_0000", "dataset": "spider", "db_id": "concert_singer", "question": "How many singers do we have?", "evidence": null, "gold_sql": "SELECT count(*) FROM singer", "split": "dev"}
-```
-
-Open questions for the conversion script (owner: Harsh):
-
-- TODO: the exact `id` scheme and the size of the validation slice.
-- TODO: AmbiQT has two valid SQL queries per question, but `gold_sql` holds one. Decide how to store the second (for example, an extra `alt_sql` field used only by AmbiQT).
+Data pieces (Phase 0):
+- `paths.py`: where the data files are (`db_path`, `tables_json`, `jsonl_path`). Set `TEXT2SQL_DATA_DIR` to move the data off the repo folder.
+- `io_utils.py`: `read_jsonl`, `write_jsonl`.
+- `download_data.sh` and `get_ranges.py`: download Spider, BIRD, AmbiQT and the official Spider eval script.
+- `build_jsonl.py`: converts everything to the shared JSONL format and makes the validation slices. See [data/README.md](../data/README.md#shared-format-dataprocessedjsonl) for the format and the files it writes.
