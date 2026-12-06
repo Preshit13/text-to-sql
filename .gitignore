@@ -240,3 +240,6 @@ outputs/
 # Local Claude Code files
 CLAUDE.md
 .claude/
+
+# Editor settings
+.vscode/
