@@ -221,3 +221,22 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---------------------------------------------------------------
+# Project-specific (text-to-sql)
+# ---------------------------------------------------------------
+
+# Raw datasets and databases (Spider, BIRD). Download them locally; see data/README.md.
+data/*
+!data/README.md
+
+# Model checkpoints, weights, and training outputs
+*.pt
+*.bin
+*.safetensors
+checkpoints/
+outputs/
+
+# Local Claude Code files
+CLAUDE.md
+.claude/

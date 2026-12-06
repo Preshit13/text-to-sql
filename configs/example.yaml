@@ -1,0 +1,28 @@
+# Example experiment config. Copy this file and rename it to
+# <approach>_<dataset>_<short-description>.yaml.
+
+experiment_name: t5_spider_base   # unique name; also used for the output directory
+approach: t5                      # one of: qwen | t5 | linking
+dataset: spider                   # one of: spider | bird
+model_checkpoint: t5-base         # Hugging Face model id or local path
+seed: 42
+
+data:
+  root: data/spider               # see data/README.md for the layout
+
+training:
+  learning_rate: 3.0e-4
+  num_epochs: 10
+  per_device_train_batch_size: 8
+  per_device_eval_batch_size: 8
+  gradient_accumulation_steps: 4
+  weight_decay: 0.01
+  warmup_ratio: 0.06
+  max_input_length: 512
+  max_target_length: 256
+  fp16: false
+  output_dir: outputs/t5_spider_base   # git-ignored
+
+inference:
+  num_candidates: 1
+  num_beams: 4
