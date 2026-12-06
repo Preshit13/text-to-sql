@@ -24,7 +24,7 @@ small SQL generator (question + pruned schema [+ BIRD evidence]) ──► SQL c
 ## Planned steps
 
 1. **Linking labels.** For each training example, find which tables and columns the gold SQL uses (parsed with `sqlglot`). These are the classifier's positive labels; every other table and column is a negative.
-2. **Classifier.** A BERT-style encoder that reads the question together with one table or column (for example `question [SEP] table.column (type)`) and predicts whether it is used. Trained on `train`, with the threshold tuned on `validation`.
+2. **Classifier.** A BERT-style encoder that reads the question together with one table or column (for example `question [SEP] table.column (type)`) and predicts whether it is used. Trained on `train`, with the threshold tuned on `val`.
 3. **Pruning.** Keep tables and columns above the threshold, always keep the primary and foreign keys needed to join them, and serialize the result with `common.schema.serialize_schema(schema, subset=...)`. Missing a needed column breaks the query, so the threshold should favor recall over precision.
 4. **Generator.** A small sequence-to-sequence model that takes the question, the pruned schema, and BIRD evidence, and returns `num_candidates` SQL strings with beam search.
 5. **Interface.** A `TextToSQLModel` subclass (see `common/interface.py`) that runs both stages inside `predict`.
