@@ -1,0 +1,37 @@
+# T5-base, full fine-tuning on Spider. Follows configs/example.yaml.
+# Data paths come from common/paths.py (set TEXT2SQL_DATA_DIR to move the data).
+
+experiment_name: t5_spider_base   # unique name; also used for the output directory
+approach: t5
+dataset: spider
+model_checkpoint: google-t5/t5-base
+seed: 42
+
+# Options passed to common.schema.serialize_schema when building model inputs.
+schema:
+  include_types: false
+  include_keys: true
+  sample_values: 0        # > 0 reads example values from each SQLite database
+  lowercase: false
+
+training:
+  # Sequence lengths, in tokens of the model_checkpoint tokenizer. Check them with:
+  #   python -m approach2_t5.preprocess --config configs/t5_spider_base.yaml --split train
+  max_input_length: 512
+  max_target_length: 256
+
+  # TODO: placeholder values, to be tuned on spider_val.
+  learning_rate: 1.0e-4
+  num_epochs: 30
+  per_device_train_batch_size: 8
+  per_device_eval_batch_size: 8
+  gradient_accumulation_steps: 4
+  weight_decay: 0.01
+  warmup_ratio: 0.05
+  fp16: false             # T5 is unstable in fp16; use bf16 if the GPU supports it
+  bf16: false
+  output_dir: outputs/t5_spider_base   # git-ignored
+
+inference:
+  num_candidates: 1
+  num_beams: 4
