@@ -1,17 +1,20 @@
-# T5-base, full fine-tuning on Spider. Follows configs/example.yaml.
+# FLAN-T5-base, full fine-tuning on Spider. Follows configs/example.yaml.
 # Data paths come from common/paths.py (set TEXT2SQL_DATA_DIR to move the data).
+# Train:   python -m approach2_t5.train --config configs/t5_spider_base.yaml [--resume]
+# Predict: python -m approach2_t5.predict --config configs/t5_spider_base.yaml \
+#              --checkpoint outputs/t5_spider_base/best --dataset spider --split dev
 
-experiment_name: t5_spider_base   # unique name; also used for the output directory
+experiment_name: t5_spider_base # unique name; outputs go to outputs/<experiment_name>/
 approach: t5
 dataset: spider
-model_checkpoint: google-t5/t5-base
+model_checkpoint: google/flan-t5-base # "<" and "`" are added as tokens (approach2_t5/modeling.py)
 seed: 42
 
 # Options passed to common.schema.serialize_schema when building model inputs.
 schema:
   include_types: false
-  include_keys: true
-  sample_values: 0        # > 0 reads example values from each SQLite database
+  include_keys: false # keys on (with max_input_length 1024) is a later experiment
+  sample_values: 0 # > 0 reads example values from each SQLite database
   lowercase: false
 
 training:
@@ -24,14 +27,26 @@ training:
   learning_rate: 1.0e-4
   num_epochs: 30
   per_device_train_batch_size: 8
-  per_device_eval_batch_size: 8
+  per_device_eval_batch_size: 16
   gradient_accumulation_steps: 4
   weight_decay: 0.01
   warmup_ratio: 0.05
-  fp16: false             # T5 is unstable in fp16; use bf16 if the GPU supports it
-  bf16: false
-  output_dir: outputs/t5_spider_base   # git-ignored
+  lr_scheduler_type: linear
+  # Precision is chosen by train.py: bf16 if the GPU supports it, otherwise fp32.
+  # fp16 is never used (T5 is unstable in fp16).
+
+  # Model selection: generate SQL for spider val (greedy), score it with
+  # eval.evaluate, and keep the checkpoint with the best execution accuracy.
+  eval_strategy: epoch # "epoch", or "steps" together with eval_steps
+  eval_steps: null
+  save_total_limit: 1 # the best checkpoint is always kept on top of this
+  logging_steps: 50
+
+  # null = use every example. Only the smoke test sets these.
+  max_train_examples: null
+  max_val_examples: null
 
 inference:
   num_candidates: 1
   num_beams: 4
+  setting: base_selfcorrect_off # the "setting" column in results/results.csv
