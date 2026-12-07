@@ -6,7 +6,7 @@ Approach 2: full fine-tuning of an encoder-decoder model, **FLAN-T5-base** (`goo
 
 | File | What it does |
 |------|--------------|
-| `preprocess.py` | Builds input/target pairs from `data/processed/*.jsonl`. Input: `question \| evidence: ... \| db_id \| schema`. The evidence part only appears when there is evidence, and it comes before the schema so truncation only ever cuts schema text. Target: gold SQL with whitespace collapsed outside quotes. Its CLI prints token length stats. |
+| `preprocess.py` | Builds input/target pairs from `data/processed/*.jsonl`. Input: `question \| evidence: ... \| db_id \| schema`. The evidence part only appears when there is evidence, and it comes before the schema so truncation only ever cuts schema text. Target: gold SQL with whitespace collapsed outside quotes. With the config's `retrieval:` section enabled, the schema holds only the tables retrieval selects (`RetrievalInputs`, see below). Its CLI prints token length stats. |
 | `modeling.py` | `load_tokenizer_and_model(checkpoint)`. From a Hugging Face base checkpoint it adds `<` and `` ` `` as tokens, initialized as copies of `>` and `"` (input embeddings and the separate FLAN-T5 output projection). From one of our checkpoints it adds nothing. It also fixes T5's pre-tokenizer so added tokens keep their spaces. Always load tokenizers through it (see "Tokenizer notes" below). |
 | `tokenizer_check.py` | Reports which characters in the gold SQL and schemas a tokenizer can't round-trip. `--fixed` checks the tokenizer as we train with it. |
 | `train.py` | Fine-tunes all parameters with `Seq2SeqTrainer`. It generates SQL for the val split (greedy) at each evaluation and scores it with `eval.evaluate`, then keeps the checkpoint with the best **execution accuracy**. Supports `--resume` and `--smoke`. |
@@ -14,7 +14,12 @@ Approach 2: full fine-tuning of an encoder-decoder model, **FLAN-T5-base** (`goo
 | `predict.py` | Predicts a whole split, writes the predictions JSONL, and scores it with `eval.evaluate`. |
 | `tests/` | pytest tests, with no network and no model downloads. |
 
-Config: [`configs/t5_spider_base.yaml`](../configs/t5_spider_base.yaml). Outputs go under `outputs/<experiment_name>/` (git-ignored):
+Configs:
+
+- [`configs/t5_spider_base.yaml`](../configs/t5_spider_base.yaml): Spider only, full schema (no retrieval).
+- [`configs/t5_spiderbird_retrieval.yaml`](../configs/t5_spiderbird_retrieval.yaml): Spider + BIRD train combined, table retrieval in adaptive mode, model selection on the average of spider val and bird val. See "Table retrieval and Spider + BIRD training" below.
+
+Outputs go under `outputs/<experiment_name>/` (git-ignored):
 
 ```
 outputs/t5_spider_base/
@@ -41,6 +46,73 @@ python -m approach2_t5.predict --config configs/t5_spider_base.yaml \
 `--smoke` switches to `google/flan-t5-small`, 64 train and 32 val examples, and 8 steps, and writes to `outputs/t5_spider_base_smoke/`. It only checks that the pipeline runs; the score will be about 0. Delete that folder before running it again, or add `--resume`.
 
 Set `HF_HOME` before downloading anything (e.g. `E:\hf-cache` on Windows), so model weights don't fill the system disk.
+
+## Table retrieval and Spider + BIRD training
+
+With the full schema, 23.5% of BIRD dev inputs are longer than T5's 512-token limit, and truncation then cuts schema text. Table retrieval (`shared/retrieval.py`) keeps only the tables the question most likely needs. Turn it on with an optional `retrieval:` section in the config:
+
+```yaml
+retrieval:
+  enabled: true
+  embedding_model: sentence-transformers/all-MiniLM-L6-v2   # ~90 MB, downloaded once into HF_HOME
+  mode: adaptive            # or fixed
+  schema_budget: null       # fixed mode only: schema token budget, e.g. 448
+  expand_foreign_keys: true # also add join bridge tables, if they fit
+```
+
+- **adaptive** (recommended): tables are added in order of similarity to the question (plus evidence) while the *full* input (question, evidence, db_id, schema, EOS) fits in `training.max_input_length`. The top table is always kept. If the full schema already fits, nothing is removed, so short Spider inputs are unchanged.
+- **fixed**: tables are added while the *schema text alone* fits in `schema_budget` tokens.
+
+The same class, `preprocess.RetrievalInputs`, builds the inputs in training (`build_examples`) and in inference (`T5TextToSQL.predict` / `predict_batch`), so both see the same format. Each database's tables are embedded once. Without the section (or with `enabled: false`), inputs are built exactly as before.
+
+On BIRD dev (from `python -m shared.eval_retrieval --dataset bird --split dev`), adaptive mode keeps every gold table for 92.7% of questions and brings inputs over 512 tokens from 23.5% to 1.2%. The remaining 1.2% are questions whose single best table is already too long. On Spider dev nothing is over the limit, so nothing changes.
+
+**Several datasets.** A config can train on several datasets and choose the validation sets used for model selection:
+
+```yaml
+dataset: bird                    # default --dataset for predict.py and preprocess.py
+train_datasets: [spider, bird]   # train splits combined, shuffled with the seed
+val_datasets: [spider, bird]     # each scored and logged; selection uses the average
+```
+
+Both lists default to `[dataset]`, so single-dataset configs behave as before. With several val sets, each evaluation writes `val_predictions/<dataset>_step-<step>.jsonl`, and `val_history.jsonl` holds `spider_execution_accuracy`, `bird_execution_accuracy`, and their unweighted average `execution_accuracy`, which selects the best checkpoint. `max_val_examples` applies per val set.
+
+`configs/t5_spiderbird_retrieval.yaml` uses all of this. It keeps `max_target_length: 256`, because only 0.5% of BIRD dev gold SQL is longer, and runs 12 epochs: 17,378 train examples, about 6,520 steps, roughly 9 hours on a Kaggle T4 including validation. The step and time estimate is in the config's comments. If the first logged steps take more than about 4.5 s each, set `num_epochs: 10` before the run gets far.
+
+```bash
+python -m approach2_t5.preprocess --config configs/t5_spiderbird_retrieval.yaml --split dev --dataset bird   # length stats with retrieval
+python -m approach2_t5.train --config configs/t5_spiderbird_retrieval.yaml --resume
+python -m approach2_t5.predict --config configs/t5_spiderbird_retrieval.yaml \
+    --checkpoint outputs/t5_spiderbird_retrieval/best --dataset bird --split dev
+python -m approach2_t5.predict --config configs/t5_spiderbird_retrieval.yaml \
+    --checkpoint outputs/t5_spiderbird_retrieval/best --dataset spider --split dev
+```
+
+### BIRD data for this config
+
+Locally, download BIRD train as described in [data/README.md](../data/README.md) and rebuild the shared files with `python -m common.build_jsonl`. That writes `data/processed/bird_train.jsonl` and `bird_val.jsonl`. `bird_val` is 4 whole BIRD *train* databases held out of training (409 questions), so it runs on `data/bird/train/train_databases/`.
+
+What the run needs, on top of the Spider files:
+
+| File | Used for |
+|------|----------|
+| `data/processed/bird_train.jsonl`, `bird_val.jsonl`, `bird_dev.jsonl` | questions (all of `data/processed/` is packaged anyway) |
+| `data/bird/train/train_tables.json` | schemas for bird train and bird val |
+| `data/bird/train/train_databases/<db>/` for the **val databases only** | executing SQL to score bird val during training |
+| `data/bird/dev/dev_tables.json`, `data/bird/dev/dev_databases/` | prediction and scoring on bird dev |
+
+Training itself never opens a train database (`sample_values: 0`), so the roughly 30 GB of BIRD train databases are not needed, only the val ones. Package everything into one zip, which replaces `text2sql_spider_data.zip` (from the repo root, Git Bash):
+
+```bash
+python -c "import json; print('\n'.join(sorted({'data/bird/train/train_databases/' + json.loads(l)['db_id'] for l in open('data/processed/bird_val.jsonl', encoding='utf-8')})))" > bird_val_dbs.txt
+zip -r text2sql_spider_bird_data.zip \
+    data/spider/tables.json data/spider/database data/processed data/third_party \
+    data/bird/train/train_tables.json $(cat bird_val_dbs.txt) \
+    data/bird/dev/dev_tables.json data/bird/dev/dev_databases
+rm bird_val_dbs.txt
+```
+
+Upload it as the Kaggle dataset instead of the Spider-only zip. The Kaggle cell that finds `data/spider/tables.json` and copies `data/` to `/tmp/data` works unchanged, and it brings the BIRD folders along. Then clone the branch that has this config and train with `configs/t5_spiderbird_retrieval.yaml`. Keep *Internet* on: the first run downloads flan-t5-base and all-MiniLM-L6-v2 into `HF_HOME`.
 
 ## Training on a cloud GPU
 

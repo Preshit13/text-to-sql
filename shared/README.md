@@ -20,6 +20,7 @@ Two retrievers, both using a small sentence embedding model (default `sentence-t
 
 - `top_k`: the k highest-scoring tables.
 - `token_budget` (with a `tokenizer`): tables in score order, as long as the serialized schema stays within the budget. The top table is always kept.
+- Adaptive budget: `max_input_tokens` with a `tokenizer` and `build_input` (a function from schema text to the full model input). Tables are added in score order while the *full input*, special tokens included, stays within the limit. The top table is always kept, and if the full schema already fits, nothing is removed. This is what T5 uses (`retrieval.mode: adaptive` in its config).
 - `expand_foreign_keys` (on by default): also adds tables that connect two selected tables through foreign keys, such as `singer_in_concert` between `singer` and `concert`. With a budget, a bridge table is added only if the schema still fits.
 
 The result's `subset` is in schema order and goes straight into `serialize_schema`:
@@ -40,7 +41,18 @@ schema_text = serialize_schema(tables.schemas[db_id], subset=selection.subset)
 selection.scores    # similarity of every table, for inspection
 ```
 
-If you serialize with options (types, keys, or sample values), pass the same options as `serialize_options={...}`, so the budget counts the tokens of the text you actually use. The budget counts schema tokens only: the question, evidence, and db_id come on top of it.
+If you serialize with options (types, keys, or sample values), pass the same options as `serialize_options={...}`, so the budget counts the tokens of the text you actually use. The fixed budget counts schema tokens only: the question, evidence, and db_id come on top of it. The adaptive budget counts the whole input:
+
+```python
+from approach2_t5.preprocess import format_input
+
+selection = tables.retrieve(
+    question, db_id, evidence=evidence, tokenizer=tokenizer, max_input_tokens=512,
+    build_input=lambda schema_text: format_input(question, db_id, schema_text, evidence),
+)
+```
+
+`score_tables_batch([(question, db_id, evidence), ...])` scores many questions with one embedder call, and `select(db_id, scores, ...)` applies any mode to precomputed scores.
 
 **Few-shot examples.** `ExampleRetriever` embeds every question of a training split once. Then `similar(question, n)` returns the `n` most similar rows (`id`, `db_id`, `question`, `gold_sql`, `evidence`, `score`). Pass `query_id=` when the question itself is in the rows (it is never returned), `exclude_ids=` to skip specific rows, and `exclude_db_ids=[db_id]` to keep examples from other databases only:
 
@@ -61,7 +73,7 @@ python -m shared.eval_retrieval --dataset spider --split dev
 python -m shared.eval_retrieval --dataset bird --split dev
 ```
 
-Gold tables come from the gold SQL (`approach3_linking.labels.extract_links`). The script reports, for the full schema, `top_k` 1 to 5, and schema token budgets of 384, 448, and 512 (flan-t5-base tokenizer):
+Gold tables come from the gold SQL (`approach3_linking.labels.extract_links`). The script reports, for the full schema, `top_k` 1 to 5, schema token budgets of 384, 448, and 512, and the adaptive 512 budget (flan-t5-base tokenizer):
 
 | Column | Meaning |
 |--------|---------|
@@ -82,5 +94,6 @@ Results with all-MiniLM-L6-v2 and bridge tables on:
 | budget=384 | 99.7 / 0.0% | 87.5 / 1.3% |
 | budget=448 | 99.7 / 0.0% | 91.3 / 2.2% |
 | budget=512 | 99.8 / 1.4% | 95.7 / 13.4% |
+| adaptive 512 | (Spider dev: 100.0 / 0.0%) | 92.7 / 1.2% |
 
-The recommended setting for T5 is `token_budget=448`. On Spider it only shortens the few inputs that are too long. On BIRD it keeps most gold tables and leaves about 2% of inputs over the limit.
+The recommended setting for T5 is the adaptive 512 budget. On BIRD dev it beats every fixed budget (92.7% strict recall vs. 91.3% for `budget=448`, and 1.2% of inputs over the limit vs. 2.2%). The remaining 1.2% are questions whose single best table is already too long. On Spider it removes tables only from the few inputs that are too long.

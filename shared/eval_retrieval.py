@@ -11,8 +11,10 @@ parsed are skipped and counted. Each setting is reported as:
   with keys and types off) that are still longer than 512 tokens
 * p95 tok: 95th percentile of the full T5 input length
 
-Settings: the full schema (no retrieval), top_k = 1..5, and schema token
-budgets of 384, 448, and 512. Foreign-key bridge expansion is on unless
+Settings: the full schema (no retrieval), top_k = 1..5, schema token
+budgets of 384, 448, and 512, and the adaptive budget ("adaptive 512"): tables
+are added while the full T5 input, EOS included, stays within 512 tokens, and
+nothing is removed when the full schema already fits. Foreign-key bridge expansion is on unless
 ``--no-fk`` is given. Tokens are counted with the flan-t5-base tokenizer as
 loaded by ``approach2_t5.modeling.load_tokenizer``.
 
@@ -83,6 +85,13 @@ HEADER = (
 )
 
 
+def _input_builder(row):
+    """schema text -> the full T5 input for this question (for the adaptive budget)."""
+    return lambda schema_text: format_input(
+        row["question"], row["db_id"], schema_text, row.get("evidence")
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--dataset", required=True, choices=["spider", "bird"])
@@ -114,6 +123,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     settings += [
         (f"budget={b}", {"token_budget": b, "tokenizer": tokenizer}) for b in TOKEN_BUDGETS
     ]
+    settings += [("adaptive 512", {"max_input_tokens": MAX_INPUT_LENGTH, "tokenizer": tokenizer})]
     stats = {name: SettingStats(name) for name, _ in settings}
 
     started = time.time()
@@ -132,6 +142,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             if name == "full schema":
                 kept = [t.name for t in schema.tables]
             else:
+                if "max_input_tokens" in kwargs:
+                    kwargs = {**kwargs, "build_input": _input_builder(row)}
                 kept = retriever.select(
                     row["db_id"], scores, expand_foreign_keys=expand, **kwargs
                 ).tables

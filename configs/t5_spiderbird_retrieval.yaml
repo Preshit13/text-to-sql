@@ -1,0 +1,75 @@
+# FLAN-T5-base, full fine-tuning on Spider + BIRD train combined, with table retrieval.
+# Follows configs/example.yaml; see approach2_t5/README.md for the Kaggle data it needs.
+# Train:   python -m approach2_t5.train --config configs/t5_spiderbird_retrieval.yaml --resume
+# Predict: python -m approach2_t5.predict --config configs/t5_spiderbird_retrieval.yaml \
+#              --checkpoint outputs/t5_spiderbird_retrieval/best --dataset bird --split dev
+#          (and --dataset spider --split dev)
+
+experiment_name: t5_spiderbird_retrieval # unique name; outputs go to outputs/<experiment_name>/
+approach: t5
+dataset: bird # default --dataset for predict.py and preprocess.py
+train_datasets: [spider, bird] # train splits combined, shuffled with the seed
+val_datasets: [spider, bird] # each val set is reported; selection uses their average
+model_checkpoint: google/flan-t5-base # "<" and "`" are added as tokens (approach2_t5/modeling.py)
+seed: 42
+
+# Options passed to common.schema.serialize_schema when building model inputs.
+schema:
+  include_types: false
+  include_keys: false
+  sample_values: 0
+  lowercase: false
+
+# Table retrieval (shared/retrieval.py). Adaptive: tables are added in score order
+# while the full input (question, evidence, db_id, schema) fits in max_input_length;
+# when the full schema fits, nothing is removed. On BIRD dev this brings inputs
+# over 512 tokens from 23.5% to ~1% (python -m shared.eval_retrieval --dataset bird --split dev).
+retrieval:
+  enabled: true
+  embedding_model: sentence-transformers/all-MiniLM-L6-v2
+  mode: adaptive # or "fixed", which uses schema_budget (schema tokens only)
+  schema_budget: null # e.g. 448 for mode: fixed
+  expand_foreign_keys: true # add join bridge tables, only if they fit
+
+training:
+  max_input_length: 512
+  # 256 is enough: on BIRD dev only 0.5% of gold SQL is over 256 tokens (0.3% over 384),
+  # and Spider train's longest is 245 (python -m approach2_t5.preprocess ... --split dev --dataset bird).
+  max_target_length: 256
+
+  # Time budget: about 10 hours on a Kaggle T4 (fp32) at ~4 s per optimizer step.
+  #   train examples: spider 8,359 + bird 9,019 = 17,378 (counts from data/README.md)
+  #   effective batch 8 x 4 = 32  ->  ~543 steps per epoch  ->  ~36 min per epoch
+  #   12 epochs = ~6,520 steps = ~7.2 h of training
+  #   + validation each epoch (spider val 300 + bird val 409, greedy, plus SQL execution):
+  #     ~7 min x 12 = ~1.4 h
+  #   + setup (pip, data copy, retrieval over ~19k questions): ~0.3 h
+  #   = ~8.9 h, leaving margin under Kaggle's 12 h session limit.
+  # The 4 s/step figure is from Spider; BIRD inputs are longer. If the first logged steps
+  # show more than ~4.5 s/step, set num_epochs to 10 before the run gets far (the LR
+  # schedule depends on it, so don't change it mid-run).
+  learning_rate: 1.0e-4
+  num_epochs: 12
+  per_device_train_batch_size: 8
+  per_device_eval_batch_size: 16
+  gradient_accumulation_steps: 4
+  weight_decay: 0.01
+  warmup_ratio: 0.05
+  lr_scheduler_type: linear
+  # Precision is chosen by train.py: bf16 on A100/L4, fp32 on T4. Never fp16.
+
+  # Model selection: generate SQL for spider val and bird val (greedy), score each with
+  # eval.evaluate, and keep the checkpoint with the best average execution accuracy.
+  eval_strategy: epoch
+  eval_steps: null
+  save_total_limit: 1 # the best checkpoint is always kept on top of this
+  logging_steps: 50
+
+  # null = use every example. Only the smoke test sets these.
+  max_train_examples: null
+  max_val_examples: null
+
+inference:
+  num_candidates: 1
+  num_beams: 4
+  setting: spiderbird_retrieval_selfcorrect_off # the "setting" column in results/results.csv
