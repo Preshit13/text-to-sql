@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
 import numpy as np
 
@@ -135,13 +135,16 @@ class TableSelection:
         return list(self.subset)
 
 
-def count_tokens(tokenizer: Any, text: str) -> int:
-    """Number of tokens in ``text``, without special tokens (no EOS).
+def count_tokens(tokenizer: Any, text: str, special_tokens: bool = False) -> int:
+    """Number of tokens in ``text``.
+
+    Without ``special_tokens`` (the default) the EOS token is not counted;
+    with it, the count is the model input length (T5 appends EOS).
 
     Works with any Hugging Face tokenizer, or any callable that takes
-    ``(text, add_special_tokens=False)`` and returns a dict with ``input_ids``.
+    ``(text, add_special_tokens=...)`` and returns a dict with ``input_ids``.
     """
-    return len(tokenizer(text, add_special_tokens=False)["input_ids"])
+    return len(tokenizer(text, add_special_tokens=special_tokens)["input_ids"])
 
 
 class TableRetriever:
@@ -152,16 +155,22 @@ class TableRetriever:
     database is used and then cached in memory.
 
     Args:
-        tables_json_path: The split's tables.json (``common.paths.tables_json``).
+        tables_json_path: The split's tables.json (``common.paths.tables_json``),
+            or schemas already loaded with ``common.schema.load_schemas``.
         embedder: See :class:`Embedder`.
     """
 
-    def __init__(self, tables_json_path: str | Path, embedder: Embedder):
-        self.schemas: dict[str, Schema] = load_schemas(tables_json_path)
+    def __init__(self, tables_json_path: str | Path | Mapping[str, Schema], embedder: Embedder):
+        if isinstance(tables_json_path, Mapping):
+            self.schemas: dict[str, Schema] = dict(tables_json_path)
+        else:
+            self.schemas = load_schemas(tables_json_path)
         self.embedder = embedder
         self._table_vectors: dict[str, np.ndarray] = {}
         # (db_id, tables, serialize options, tokenizer id) -> token count
         self._token_cache: dict[tuple, int] = {}
+        # (db_id, tables, serialize options) -> serialized schema text
+        self._text_cache: dict[tuple, str] = {}
 
     # -- scoring ------------------------------------------------------------
 
@@ -183,6 +192,37 @@ class TableRetriever:
         similarities = tables @ query
         return {t.name: float(s) for t, s in zip(schema.tables, similarities)}
 
+    def score_tables_batch(
+        self, queries: Sequence[tuple[str, str, str | None]]
+    ) -> list[dict[str, float]]:
+        """:meth:`score_tables` for many ``(question, db_id, evidence)`` at once.
+
+        All query texts go to the embedder in one call, which is much faster
+        than one call per question when building a whole training set.
+        """
+        if not queries:
+            return []
+        vectors = np.asarray(self.embedder.encode([query_text(q, e) for q, _, e in queries]))
+        results = []
+        for (_, db_id, _), query in zip(queries, vectors):
+            schema = self._schema(db_id)
+            similarities = self.table_vectors(db_id) @ query
+            results.append({t.name: float(s) for t, s in zip(schema.tables, similarities)})
+        return results
+
+    def schema_text(
+        self, db_id: str, tables: Iterable[str], serialize_options: Mapping[str, Any] | None = None
+    ) -> str:
+        """``serialize_schema`` of ``db_id`` restricted to ``tables``, cached."""
+        options = dict(serialize_options or {})
+        names = frozenset(tables)
+        key = (db_id, names, tuple(sorted(options.items())))
+        if key not in self._text_cache:
+            self._text_cache[key] = serialize_schema(
+                self._schema(db_id), subset={n: None for n in names}, **options
+            )
+        return self._text_cache[key]
+
     # -- selection ----------------------------------------------------------
 
     def retrieve(
@@ -195,40 +235,57 @@ class TableRetriever:
         tokenizer: Any = None,
         expand_foreign_keys: bool = True,
         serialize_options: Mapping[str, Any] | None = None,
+        max_input_tokens: int | None = None,
+        build_input: Callable[[str], str] | None = None,
     ) -> TableSelection:
         """Select the tables of ``db_id`` that ``question`` most likely needs.
+
+        Three modes, chosen by the arguments:
+
+        * ``top_k``: the ``top_k`` highest-scoring tables.
+        * ``token_budget`` (fixed budget): tables in score order while the
+          serialized *schema* stays within ``token_budget`` tokens.
+        * ``max_input_tokens`` + ``build_input`` (adaptive budget): tables in
+          score order while the *full model input* built from the schema
+          stays within ``max_input_tokens``. If the full schema already fits,
+          every table is kept.
+
+        In the budget modes, adding stops at the first table that doesn't
+        fit, and the top table is always kept, even if it alone is too long.
+        With no mode, every table is kept.
 
         Args:
             question: The natural-language question.
             db_id: The database to select tables from.
             evidence: BIRD's evidence text; added to the query when present.
-            top_k: Consider only the ``top_k`` highest-scoring tables.
-            token_budget: Add tables in score order while the serialized
-                schema stays within this many tokens (no special tokens), and
-                stop at the first table that doesn't fit. The top table is
-                always kept, even if it alone is over the budget. Requires
+            top_k: Consider only the ``top_k`` highest-scoring tables. Can be
+                combined with ``token_budget``.
+            token_budget: Schema token budget (no special tokens). Requires
                 ``tokenizer``.
-            tokenizer: Used to count tokens for ``token_budget``.
+            tokenizer: Counts tokens for ``token_budget`` and ``max_input_tokens``.
             expand_foreign_keys: Also add tables that directly join two
                 selected tables through foreign keys (bridge tables such as
                 ``singer_in_concert``), in score order. With a budget, a
-                bridge is added only if the schema still fits.
+                bridge is added only if the input still fits.
             serialize_options: Keyword arguments for ``serialize_schema``
-                (e.g. ``include_types``), used when counting tokens. They
-                should match how the caller serializes the schema.
-
-        With neither ``top_k`` nor ``token_budget``, every table is kept.
+                (e.g. ``include_types``), used to build the schema text that
+                is measured. They should match how the caller serializes it.
+            max_input_tokens: Adaptive budget: the model's input limit, counted
+                with special tokens (e.g. 512 for T5, EOS included). Requires
+                ``tokenizer`` and ``build_input``. Not combinable with
+                ``top_k`` or ``token_budget``.
+            build_input: Adaptive budget: turns a serialized schema into the
+                full model input, e.g.
+                ``lambda s: format_input(question, db_id, s, evidence)``.
 
         Returns:
             A :class:`TableSelection` whose ``subset`` is in schema order.
         """
-        if token_budget is not None and tokenizer is None:
-            raise ValueError("token_budget requires a tokenizer")
-        if top_k is not None and top_k < 1:
-            raise ValueError("top_k must be at least 1")
+        _check_mode(top_k, token_budget, tokenizer, max_input_tokens, build_input)
         scores = self.score_tables(question, db_id, evidence)
         return self.select(
-            db_id, scores, top_k, token_budget, tokenizer, expand_foreign_keys, serialize_options
+            db_id, scores, top_k, token_budget, tokenizer, expand_foreign_keys, serialize_options,
+            max_input_tokens, build_input,
         )
 
     def select(
@@ -240,11 +297,14 @@ class TableRetriever:
         tokenizer: Any = None,
         expand_foreign_keys: bool = True,
         serialize_options: Mapping[str, Any] | None = None,
+        max_input_tokens: int | None = None,
+        build_input: Callable[[str], str] | None = None,
     ) -> TableSelection:
         """The selection step of :meth:`retrieve`, from precomputed ``scores``.
 
         Lets a caller score a question once and try several settings.
         """
+        _check_mode(top_k, token_budget, tokenizer, max_input_tokens, build_input)
         schema = self._schema(db_id)
         options = dict(serialize_options or {})
         order = {t.name: i for i, t in enumerate(schema.tables)}
@@ -255,9 +315,19 @@ class TableRetriever:
             candidates = candidates[:top_k]
 
         def fits(names: Iterable[str]) -> bool:
-            if token_budget is None:
-                return True
-            return self._schema_tokens(schema, names, tokenizer, options) <= token_budget
+            if max_input_tokens is not None:
+                text = build_input(self.schema_text(db_id, names, options))
+                return count_tokens(tokenizer, text, special_tokens=True) <= max_input_tokens
+            if token_budget is not None:
+                return self._schema_tokens(schema, names, tokenizer, options) <= token_budget
+            return True
+
+        if max_input_tokens is not None and fits(candidates):
+            # Adaptive mode and the whole schema fits: nothing to remove.
+            return TableSelection(
+                subset={t.name: None for t in schema.tables},
+                scores={t.name: scores[t.name] for t in schema.tables},
+            )
 
         selected: list[str] = []
         for name in candidates:
@@ -300,9 +370,22 @@ class TableRetriever:
         tables = frozenset(names)
         key = (schema.db_id, tables, tuple(sorted(options.items())), id(tokenizer))
         if key not in self._token_cache:
-            text = serialize_schema(schema, subset={n: None for n in tables}, **options)
+            text = self.schema_text(schema.db_id, tables, options)
             self._token_cache[key] = count_tokens(tokenizer, text)
         return self._token_cache[key]
+
+
+def _check_mode(top_k, token_budget, tokenizer, max_input_tokens, build_input) -> None:
+    """Reject argument combinations that don't make a valid selection mode."""
+    if top_k is not None and top_k < 1:
+        raise ValueError("top_k must be at least 1")
+    if token_budget is not None and tokenizer is None:
+        raise ValueError("token_budget requires a tokenizer")
+    if max_input_tokens is not None:
+        if tokenizer is None or build_input is None:
+            raise ValueError("max_input_tokens requires a tokenizer and build_input")
+        if top_k is not None or token_budget is not None:
+            raise ValueError("max_input_tokens (adaptive) can't be combined with top_k or token_budget")
 
 
 def _fk_neighbors(schema: Schema) -> dict[str, set[str]]:

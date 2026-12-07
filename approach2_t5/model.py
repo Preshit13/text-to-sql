@@ -8,8 +8,10 @@
     # -> ["SELECT count(*) FROM singer"]
 
 The input is built exactly as in training: preprocess.format_input with the
-config's ``schema:`` options. The schema text of each db_id is built once and
-cached. Decoding is beam search with ``num_beams = max(config num_beams,
+config's ``schema:`` options. Without retrieval, the schema text of each db_id
+is built once and cached. With the config's ``retrieval:`` section enabled,
+tables are selected per question by preprocess.RetrievalInputs, the same class
+build_examples uses for training. Decoding is beam search with ``num_beams = max(config num_beams,
 num_candidates)``.
 """
 
@@ -18,7 +20,13 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 from approach2_t5.modeling import DECODE_KWARGS, load_tokenizer_and_model
-from approach2_t5.preprocess import SchemaOptions, SchemaTextBuilder, format_input
+from approach2_t5.preprocess import (
+    RetrievalInputs,
+    RetrievalOptions,
+    SchemaOptions,
+    SchemaTextBuilder,
+    format_input,
+)
 from common.interface import TextToSQLModel
 
 
@@ -36,6 +44,8 @@ class T5TextToSQL(TextToSQLModel):
             train/dev differ). Default "dev".
         device: "cuda", "cpu", ...; default cuda if available.
         batch_size: Questions per generate() call in predict_batch.
+        embedder: Retrieval only: the embedder for table retrieval (default
+            a SentenceTransformerEmbedder for ``retrieval.embedding_model``).
     """
 
     def __init__(
@@ -46,6 +56,7 @@ class T5TextToSQL(TextToSQLModel):
         split: str = "dev",
         device: str | None = None,
         batch_size: int = 16,
+        embedder=None,
     ):
         import torch
 
@@ -61,13 +72,24 @@ class T5TextToSQL(TextToSQLModel):
         self.tokenizer, self.model = load_tokenizer_and_model(checkpoint)
         self.model.to(self.device)
         self.model.eval()
+        dataset = dataset or config["dataset"]
         # Caches the serialized schema per db_id.
-        self.schema_text = SchemaTextBuilder(
-            dataset or config["dataset"], split, SchemaOptions.from_config(config)
-        )
+        self.schema_text = SchemaTextBuilder(dataset, split, SchemaOptions.from_config(config))
+        self.retrieval = None
+        if RetrievalOptions.from_config(config).enabled:
+            self.retrieval = RetrievalInputs(dataset, split, config, self.tokenizer, embedder)
 
     def build_input(self, question: str, db_id: str, evidence: str | None = None) -> str:
-        return format_input(question, db_id, self.schema_text(db_id), evidence)
+        return self.build_inputs([{"question": question, "db_id": db_id, "evidence": evidence}])[0]
+
+    def build_inputs(self, examples: Sequence[Mapping[str, Any]]) -> list[str]:
+        """Model inputs for many questions, built as in training."""
+        if self.retrieval is not None:
+            return self.retrieval.build(examples)
+        return [
+            format_input(e["question"], e["db_id"], self.schema_text(e["db_id"]), e.get("evidence"))
+            for e in examples
+        ]
 
     def predict(
         self,
@@ -104,7 +126,7 @@ class T5TextToSQL(TextToSQLModel):
             raise ValueError("num_candidates must be at least 1")
         batch_size = batch_size or self.batch_size
         num_beams = max(self.num_beams, num_candidates)
-        texts = [self.build_input(e["question"], e["db_id"], e.get("evidence")) for e in examples]
+        texts = self.build_inputs(examples)
 
         # Similar lengths in a batch means less padding; results go back in input order.
         order = sorted(range(len(texts)), key=lambda i: len(texts[i]))

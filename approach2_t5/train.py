@@ -8,9 +8,14 @@ Run from the repo root::
 
 What it does:
 
-- Builds train examples from <dataset> train and validation examples from
-  <dataset> val with preprocess.build_examples, and tokenizes them, truncating
-  at max_input_length / max_target_length.
+- Builds train examples from the train split of each dataset in
+  ``train_datasets`` (default ``[dataset]``) and validation examples from the
+  val split of each dataset in ``val_datasets`` (default: the training
+  datasets), with preprocess.build_examples, and tokenizes them, truncating at
+  max_input_length / max_target_length. With several training datasets, the
+  combined examples are shuffled with the config seed.
+- With the config's ``retrieval:`` section enabled, inputs hold only the
+  tables shared.retrieval selects (see preprocess.RetrievalInputs).
 - Loads the base checkpoint with modeling.load_tokenizer_and_model ("<" and
   "`" added) and fine-tunes all parameters with Seq2SeqTrainer.
 - Precision: bf16 if the GPU supports it, otherwise fp32. Never fp16.
@@ -18,12 +23,14 @@ What it does:
   val examples with greedy decoding, scores it with eval.evaluate (save=False),
   and logs val execution accuracy. The checkpoint with the best execution
   accuracy (not the lowest loss) is kept and copied to outputs/<experiment>/best/.
+  With several val datasets, each is scored and reported separately
+  (``<dataset>_execution_accuracy``), and selection uses their average.
 
 Outputs, all under outputs/<experiment_name>/ (git-ignored)::
 
     checkpoints/checkpoint-<step>/   Trainer checkpoints, tokenizer included
                                      (save_total_limit, plus the best one)
-    val_predictions/step-<step>.jsonl
+    val_predictions/step-<step>.jsonl    (<dataset>_step-<step>.jsonl with several val sets)
     val_history.jsonl                one line per evaluation
     best/                            the selected model + tokenizer + selection.json
     config.yaml                      the config the run used
@@ -32,8 +39,8 @@ Outputs, all under outputs/<experiment_name>/ (git-ignored)::
 optimizer, scheduler, RNG and best-so-far state), for cloud notebooks that
 disconnect. Without a checkpoint it starts from scratch.
 
---smoke switches to google/flan-t5-small, 64 train and 32 val examples, and 8
-steps, and writes to outputs/<experiment_name>_smoke/, so the whole pipeline
+--smoke switches to google/flan-t5-small, 64 train and 32 val examples (32 per
+val dataset), and 8 steps, and writes to outputs/<experiment_name>_smoke/, so the whole pipeline
 can be checked on a CPU.
 """
 
@@ -43,12 +50,19 @@ import argparse
 import copy
 import json
 import os
+import random
 from typing import Any, Mapping, Sequence
 
 import yaml
 
 from approach2_t5.modeling import DECODE_KWARGS, load_tokenizer_and_model
-from approach2_t5.preprocess import build_examples, load_config
+from approach2_t5.preprocess import (
+    RetrievalOptions,
+    build_examples,
+    load_config,
+    train_datasets,
+    val_datasets,
+)
 from common import paths
 from common.io_utils import write_jsonl
 
@@ -128,6 +142,10 @@ def check_config(config: Mapping[str, Any]) -> None:
         raise ValueError("training.eval_strategy must be 'epoch' or 'steps'")
     if training.get("eval_strategy") == "steps" and not training.get("eval_steps"):
         raise ValueError("training.eval_strategy 'steps' needs training.eval_steps")
+    # These raise ValueError for unknown datasets or invalid retrieval settings.
+    train_datasets(config)
+    val_datasets(config)
+    RetrievalOptions.from_config(config)
 
 
 # ---------------------------------------------------------------------------
@@ -201,12 +219,14 @@ class ValExecutionAccuracy:
     just the predicted ids. With all val examples the two are the same.
     """
 
-    def __init__(self, tokenizer, ids: Sequence[str], dataset: str, split: str, out_dir: str):
+    def __init__(self, tokenizer, ids: Sequence[str], dataset: str, split: str, out_dir: str,
+                 file_prefix: str = ""):
         self.tokenizer = tokenizer
         self.ids = list(ids)
         self.dataset = dataset
         self.split = split
         self.out_dir = out_dir
+        self.file_prefix = file_prefix  # e.g. "bird_" when several val sets share val_predictions/
         self.trainer = None  # set after the trainer is built, for the step number
 
     def decode(self, predictions) -> list[str]:
@@ -218,14 +238,17 @@ class ValExecutionAccuracy:
         predictions = np.where(predictions < 0, self.tokenizer.pad_token_id, predictions)
         return [s.strip() for s in self.tokenizer.batch_decode(predictions, **DECODE_KWARGS)]
 
-    def __call__(self, eval_prediction) -> dict[str, float]:
+    def step(self) -> int:
+        return self.trainer.state.global_step if self.trainer is not None else 0
+
+    def score(self, sqls: Sequence[str], step: int) -> tuple[dict[str, float], int, str]:
+        """Write and score the predictions for this val set.
+
+        Returns ``(metrics, number of questions scored, predictions file)``.
+        """
         from eval.evaluate import evaluate
 
-        sqls = self.decode(eval_prediction.predictions)
-        if len(sqls) != len(self.ids):
-            raise RuntimeError(f"got {len(sqls)} predictions for {len(self.ids)} val examples")
-        step = self.trainer.state.global_step if self.trainer is not None else 0
-        pred_file = os.path.join(self.out_dir, "val_predictions", f"step-{step}.jsonl")
+        pred_file = os.path.join(self.out_dir, "val_predictions", f"{self.file_prefix}step-{step}.jsonl")
         write_predictions(pred_file, self.ids, sqls)
 
         _, per_question = evaluate(pred_file, self.dataset, self.split, approach="t5",
@@ -236,13 +259,80 @@ class ValExecutionAccuracy:
             "execution_accuracy": 100.0 * sum(q["correct"] for q in scored) / len(scored),
             "execution_success_rate": 100.0 * sum(q["ran"] for q in scored) / len(scored),
         }
+        return metrics, len(scored), pred_file
+
+    def __call__(self, eval_prediction) -> dict[str, float]:
+        sqls = self.decode(eval_prediction.predictions)
+        if len(sqls) != len(self.ids):
+            raise RuntimeError(f"got {len(sqls)} predictions for {len(self.ids)} val examples")
+        step = self.step()
+        metrics, n, pred_file = self.score(sqls, step)
         record = {"step": step, "epoch": getattr(getattr(self.trainer, "state", None), "epoch", None),
-                  "n": len(scored), **metrics, "predictions": pred_file}
-        with open(os.path.join(self.out_dir, "val_history.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps(record) + "\n")
+                  "n": n, **metrics, "predictions": pred_file}
+        _append_history(self.out_dir, record)
         print(f"[val] step {step}: execution accuracy {metrics['execution_accuracy']:.2f} "
-              f"(success {metrics['execution_success_rate']:.2f}) on {len(scored)} questions")
+              f"(success {metrics['execution_success_rate']:.2f}) on {n} questions")
         return metrics
+
+
+class MultiValExecutionAccuracy:
+    """compute_metrics for several val sets evaluated together.
+
+    The eval dataset is the val sets concatenated in ``parts`` order (the
+    Trainer keeps that order), so predictions are split back by count. Each
+    set is scored with :class:`ValExecutionAccuracy`. The returned metrics hold
+    ``<dataset>_execution_accuracy`` / ``<dataset>_execution_success_rate`` per
+    set, and ``execution_accuracy`` / ``execution_success_rate`` as the
+    unweighted average over sets, which is what model selection uses.
+    """
+
+    def __init__(self, tokenizer, parts: Sequence[tuple[str, Sequence[str]]], split: str, out_dir: str):
+        self.parts = [ValExecutionAccuracy(tokenizer, ids, dataset, split, out_dir, file_prefix=f"{dataset}_")
+                      for dataset, ids in parts]
+        self.out_dir = out_dir
+        self._trainer = None
+
+    @property
+    def trainer(self):
+        return self._trainer
+
+    @trainer.setter
+    def trainer(self, trainer) -> None:
+        self._trainer = trainer
+        for part in self.parts:
+            part.trainer = trainer
+
+    def __call__(self, eval_prediction) -> dict[str, float]:
+        sqls = self.parts[0].decode(eval_prediction.predictions)
+        total = sum(len(p.ids) for p in self.parts)
+        if len(sqls) != total:
+            raise RuntimeError(f"got {len(sqls)} predictions for {total} val examples")
+        step = self.parts[0].step()
+
+        metrics: dict[str, float] = {}
+        files, start = {}, 0
+        for part in self.parts:
+            part_metrics, n, files[part.dataset] = part.score(sqls[start:start + len(part.ids)], step)
+            start += len(part.ids)
+            for key, value in part_metrics.items():
+                metrics[f"{part.dataset}_{key}"] = value
+            metrics[f"{part.dataset}_n"] = n
+        for key in ("execution_accuracy", "execution_success_rate"):
+            metrics[key] = sum(metrics[f"{p.dataset}_{key}"] for p in self.parts) / len(self.parts)
+
+        record = {"step": step, "epoch": getattr(getattr(self.trainer, "state", None), "epoch", None),
+                  **metrics, "predictions": files}
+        _append_history(self.out_dir, record)
+        per_set = ", ".join(f"{p.dataset} {metrics[f'{p.dataset}_execution_accuracy']:.2f} "
+                            f"({metrics[f'{p.dataset}_n']})" for p in self.parts)
+        print(f"[val] step {step}: execution accuracy {metrics['execution_accuracy']:.2f} "
+              f"(average of {per_set})")
+        return metrics
+
+
+def _append_history(out_dir: str, record: Mapping[str, Any]) -> None:
+    with open(os.path.join(out_dir, "val_history.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
 
 
 def write_predictions(path: str, ids: Sequence[str], sqls: Sequence[str]) -> None:
@@ -315,13 +405,61 @@ def find_resume_checkpoint(checkpoint_dir: str) -> str | None:
     return get_last_checkpoint(checkpoint_dir)
 
 
+def build_datasets(
+    config: Mapping[str, Any], tokenizer=None, embedder=None
+) -> tuple[list[dict[str, str]], list[tuple[str, list[dict[str, str]]]]]:
+    """Train examples and the val examples of each val dataset.
+
+    Train: the train split of every dataset in ``train_datasets``, in that
+    order. With more than one dataset, the combined list is shuffled with the
+    config seed, so that ``max_train_examples`` takes a mix. Then
+    ``max_train_examples`` is applied.
+
+    Val: ``[(dataset, examples), ...]`` for ``val_datasets``, each cut to
+    ``max_val_examples``.
+
+    With retrieval enabled, ``tokenizer`` counts tokens and one embedder is
+    shared by all splits (created here if not given).
+    """
+    t = config.get("training") or {}
+    if embedder is None and RetrievalOptions.from_config(config).enabled:
+        from shared.retrieval import SentenceTransformerEmbedder
+
+        embedder = SentenceTransformerEmbedder(RetrievalOptions.from_config(config).embedding_model)
+
+    datasets = train_datasets(config)
+    train_examples: list[dict[str, str]] = []
+    for dataset in datasets:
+        examples = build_examples(dataset, "train", config, tokenizer=tokenizer, embedder=embedder)
+        print(f"train: {len(examples)} {dataset} examples")
+        train_examples += examples
+    if len(datasets) > 1:
+        random.Random(int(config.get("seed", 42))).shuffle(train_examples)
+    train_examples = limit(train_examples, t.get("max_train_examples"))
+
+    val_parts = []
+    for dataset in val_datasets(config):
+        examples = build_examples(dataset, "val", config, tokenizer=tokenizer, embedder=embedder)
+        val_parts.append((dataset, limit(examples, t.get("max_val_examples"))))
+    return train_examples, val_parts
+
+
+def make_val_metric(tokenizer, val_parts: Sequence[tuple[str, Sequence[Mapping[str, str]]]], out_dir: str):
+    """ValExecutionAccuracy for one val set (unchanged behavior), MultiValExecutionAccuracy for several."""
+    if len(val_parts) == 1:
+        dataset, examples = val_parts[0]
+        return ValExecutionAccuracy(tokenizer, [e["id"] for e in examples], dataset, "val", out_dir)
+    return MultiValExecutionAccuracy(
+        tokenizer, [(dataset, [e["id"] for e in examples]) for dataset, examples in val_parts], "val", out_dir
+    )
+
+
 def train(config: Mapping[str, Any], resume: bool = False) -> str:
     """Fine-tune per ``config``. Returns the path of the saved best model."""
     import torch
     from transformers import DataCollatorForSeq2Seq, Seq2SeqTrainer, set_seed
 
     check_config(config)
-    dataset = config["dataset"]
     t = config.get("training") or {}
     max_in, max_out = int(t.get("max_input_length", 512)), int(t.get("max_target_length", 256))
     out_dir = experiment_dir(config)
@@ -343,13 +481,13 @@ def train(config: Mapping[str, Any], resume: bool = False) -> str:
     set_seed(int(config.get("seed", 42)))
     tokenizer, model = load_tokenizer_and_model(config["model_checkpoint"])
 
-    train_examples = limit(build_examples(dataset, "train", config), t.get("max_train_examples"))
-    val_examples = limit(build_examples(dataset, "val", config), t.get("max_val_examples"))
+    train_examples, val_parts = build_datasets(config, tokenizer)
+    val_examples = [e for _, examples in val_parts for e in examples]
     train_features, train_counts = tokenize_examples(tokenizer, train_examples, max_in, max_out)
     val_features, val_counts = tokenize_examples(tokenizer, val_examples, max_in, max_out)
     print(f"train {len(train_features)} examples {train_counts}; val {len(val_features)} examples {val_counts}")
 
-    metric = ValExecutionAccuracy(tokenizer, [e["id"] for e in val_examples], dataset, "val", out_dir)
+    metric = make_val_metric(tokenizer, val_parts, out_dir)
     trainer = Seq2SeqTrainer(
         model=model,
         args=build_training_args(config, checkpoint_dir, precision),
@@ -372,7 +510,8 @@ def train(config: Mapping[str, Any], resume: bool = False) -> str:
     best_dir = os.path.join(out_dir, "best")
     trainer.save_model(best_dir)
     selection = {
-        "metric": f"val {BEST_METRIC} (greedy)",
+        "metric": f"val {BEST_METRIC} (greedy)"
+                  + (f", average over {val_datasets(config)}" if len(val_datasets(config)) > 1 else ""),
         "best_metric": trainer.state.best_metric,
         "best_checkpoint": trainer.state.best_model_checkpoint,
         "base_checkpoint": config["model_checkpoint"],

@@ -4,6 +4,11 @@ Run from the repo root::
 
     python -m approach2_t5.predict --config configs/t5_spider_base.yaml \
         --checkpoint outputs/t5_spider_base/best --dataset spider --split dev
+    python -m approach2_t5.predict --config configs/t5_spiderbird_retrieval.yaml \
+        --checkpoint outputs/t5_spiderbird_retrieval/best --dataset bird --split dev
+
+Inputs are built as in training, including table retrieval when the config
+enables it (with the tables.json of the --dataset/--split being predicted).
 
 Writes outputs/<experiment_name>/predictions/<dataset>_<split>.jsonl (one
 {"id", "pred_sql"} per line), then scores it with eval.evaluate as approach

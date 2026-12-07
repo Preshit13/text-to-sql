@@ -243,6 +243,126 @@ def test_table_embeddings_are_computed_once_per_database(retriever, embedder):
     assert len(embedder.calls) == 2 + 5  # plus one query embedding per question
 
 
+# --- adaptive budget -------------------------------------------------------
+
+BRIDGE_QUESTION = "names of students taking the course with title Databases"
+
+
+def full_input(question):
+    """The build_input of a T5-like model: prefix, then the schema text."""
+    return lambda schema_text: f"{question} | school | {schema_text}"
+
+
+def input_tokens(retriever, question, tables):
+    """Full input length with the fake tokenizer, EOS included."""
+    text = full_input(question)(serialize_schema(retriever.schemas["school"],
+                                                 subset={t: None for t in tables}))
+    return len(text.split()) + 1
+
+
+ALL_TABLES = ["student", "course", "enrollment", "teacher", "building"]
+
+
+def adaptive(retriever, question, limit, **kwargs):
+    return retriever.retrieve(question, "school", max_input_tokens=limit,
+                              tokenizer=WhitespaceTokenizer(), build_input=full_input(question),
+                              **kwargs)
+
+
+def test_adaptive_keeps_everything_when_the_full_schema_fits(retriever):
+    question = "teacher salary"
+    limit = input_tokens(retriever, question, ALL_TABLES)
+    selection = adaptive(retriever, question, limit)
+    assert selection.tables == ALL_TABLES
+    assert selection.bridges == []
+    assert set(selection.scores) == set(ALL_TABLES)
+
+
+def test_adaptive_drops_tables_only_when_too_long(retriever):
+    question = "teacher salary office building address"
+    full = input_tokens(retriever, question, ALL_TABLES)
+    selection = adaptive(retriever, question, full - 1, expand_foreign_keys=False)
+    assert len(selection.tables) < len(ALL_TABLES)
+    assert {"teacher", "building"} <= set(selection.tables)  # the two best are kept
+    assert selection.tables == [t for t in ALL_TABLES if t in selection.subset]  # schema order
+    assert input_tokens(retriever, question, selection.tables) <= full - 1
+
+
+def test_adaptive_never_exceeds_the_limit(retriever):
+    question = "student name age course title teacher salary building address"
+    for limit in range(5, 60):
+        selection = adaptive(retriever, question, limit)
+        used = input_tokens(retriever, question, selection.tables)
+        assert used <= limit or len(selection.tables) == 1
+
+
+def test_adaptive_keeps_the_top_table_even_if_too_long(retriever):
+    selection = adaptive(retriever, "teacher salary office", 1)
+    assert selection.tables == ["teacher"]
+
+
+def test_adaptive_counts_the_question_prefix(retriever):
+    # Same tables, longer question: less room for schema.
+    short_q = "teacher salary office building address"
+    long_q = short_q + " please" * 12
+    limit = input_tokens(retriever, short_q, ["teacher", "building"])
+    assert adaptive(retriever, short_q, limit, expand_foreign_keys=False).tables == [
+        "teacher", "building"]
+    assert adaptive(retriever, long_q, limit, expand_foreign_keys=False).tables == ["teacher"]
+
+
+def test_adaptive_bridge_only_if_it_fits(retriever):
+    pair = input_tokens(retriever, BRIDGE_QUESTION, ["student", "course"])
+    with_bridge = input_tokens(retriever, BRIDGE_QUESTION, ["student", "course", "enrollment"])
+    # Room for the two best tables but not the bridge: no bridge.
+    tight = adaptive(retriever, BRIDGE_QUESTION, pair)
+    assert tight.tables == ["student", "course"] and tight.bridges == []
+    # Room for exactly the bridge (but not the full schema).
+    roomy = adaptive(retriever, BRIDGE_QUESTION, with_bridge)
+    assert {"student", "course", "enrollment"} <= set(roomy.tables)
+    assert input_tokens(retriever, BRIDGE_QUESTION, roomy.tables) <= with_bridge
+
+
+def test_adaptive_argument_checks(retriever):
+    tok, build = WhitespaceTokenizer(), full_input("q")
+    with pytest.raises(ValueError):
+        retriever.retrieve("q", "school", max_input_tokens=50, tokenizer=tok)  # no build_input
+    with pytest.raises(ValueError):
+        retriever.retrieve("q", "school", max_input_tokens=50, build_input=build)  # no tokenizer
+    with pytest.raises(ValueError):
+        retriever.retrieve("q", "school", max_input_tokens=50, tokenizer=tok, build_input=build,
+                           top_k=2)
+    with pytest.raises(ValueError):
+        retriever.retrieve("q", "school", max_input_tokens=50, tokenizer=tok, build_input=build,
+                           token_budget=20)
+
+
+def test_fixed_and_top_k_modes_unchanged_by_adaptive_arguments(retriever):
+    # Explicit None for the new arguments gives the old behavior.
+    a = retriever.retrieve(BRIDGE_QUESTION, "school", top_k=2)
+    b = retriever.retrieve(BRIDGE_QUESTION, "school", top_k=2, max_input_tokens=None,
+                           build_input=None)
+    assert a == b
+
+
+def test_score_tables_batch_matches_single_scoring(retriever, embedder):
+    queries = [("teacher salary", "school", None), ("animal species", "zoo", None),
+               ("How many?", "school", "count building floors")]
+    single = [retriever.score_tables(q, db, ev) for q, db, ev in queries]
+    calls_before = len(embedder.calls)
+    batch = retriever.score_tables_batch(queries)
+    assert batch == single
+    assert len(embedder.calls) == calls_before + 1  # all queries in one encode call
+    assert retriever.score_tables_batch([]) == []
+
+
+def test_retriever_accepts_loaded_schemas(tables_json, embedder):
+    from common.schema import load_schemas
+
+    retriever = TableRetriever(load_schemas(tables_json), embedder)
+    assert retriever.retrieve("teacher salary", "school", top_k=1).tables == ["teacher"]
+
+
 def test_unknown_db_raises(retriever):
     with pytest.raises(KeyError):
         retriever.retrieve("q", "no_such_db")

@@ -76,6 +76,76 @@ class SchemaOptions:
         )
 
 
+RETRIEVAL_MODES = ("adaptive", "fixed")
+
+
+@dataclass(frozen=True)
+class RetrievalOptions:
+    """Table retrieval settings, read from the config's optional ``retrieval:`` section.
+
+    Without the section (or with ``enabled: false``), inputs use the full
+    schema, exactly as before retrieval existed.
+
+    Attributes:
+        enabled: Select tables with shared.retrieval.TableRetriever.
+        embedding_model: sentence-transformers model for the retriever.
+        mode: ``"adaptive"``: keep tables (in score order) while the full
+            input stays within training.max_input_length, removing nothing
+            when the full schema fits. ``"fixed"``: keep tables while the
+            schema text alone stays within ``schema_budget`` tokens.
+        schema_budget: Schema token budget for ``mode: fixed``.
+        expand_foreign_keys: Also add join bridge tables, if they fit.
+    """
+
+    enabled: bool = False
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    mode: str = "adaptive"
+    schema_budget: int | None = None
+    expand_foreign_keys: bool = True
+
+    @classmethod
+    def from_config(cls, config: Mapping[str, Any]) -> "RetrievalOptions":
+        section = config.get("retrieval") or {}
+        budget = section.get("schema_budget")
+        options = cls(
+            enabled=bool(section.get("enabled", False)),
+            embedding_model=str(section.get("embedding_model", cls.embedding_model)),
+            mode=str(section.get("mode", cls.mode)),
+            schema_budget=None if budget is None else int(budget),
+            expand_foreign_keys=bool(section.get("expand_foreign_keys", True)),
+        )
+        if options.mode not in RETRIEVAL_MODES:
+            raise ValueError(f"retrieval.mode must be one of {RETRIEVAL_MODES}, got {options.mode!r}")
+        if options.enabled and options.mode == "fixed" and not options.schema_budget:
+            raise ValueError("retrieval.mode 'fixed' needs retrieval.schema_budget")
+        return options
+
+
+DATASETS = ("spider", "bird")
+
+
+def train_datasets(config: Mapping[str, Any]) -> list[str]:
+    """Datasets to train on: the config's ``train_datasets`` list, or ``[dataset]``."""
+    return _dataset_list(config, "train_datasets", [config["dataset"]])
+
+
+def val_datasets(config: Mapping[str, Any]) -> list[str]:
+    """Datasets whose val split is used for model selection: ``val_datasets``,
+    or the training datasets."""
+    return _dataset_list(config, "val_datasets", train_datasets(config))
+
+
+def _dataset_list(config: Mapping[str, Any], key: str, default: list[str]) -> list[str]:
+    value = config.get(key)
+    if value is None:
+        return list(default)
+    names = [value] if isinstance(value, str) else list(value)
+    unknown = [n for n in names if n not in DATASETS]
+    if not names or unknown or len(set(names)) != len(names):
+        raise ValueError(f"{key} must be a non-empty list of distinct names from {DATASETS}, got {value!r}")
+    return names
+
+
 # ---------------------------------------------------------------------------
 # Text normalization and formatting
 # ---------------------------------------------------------------------------
@@ -168,12 +238,102 @@ class SchemaTextBuilder:
 
 
 # ---------------------------------------------------------------------------
+# Inputs with table retrieval (the config's retrieval: section)
+# ---------------------------------------------------------------------------
+
+
+class RetrievalInputs:
+    """Build model inputs whose schema holds only the tables retrieval selects.
+
+    Used by both :func:`build_examples` (training) and
+    ``approach2_t5.model.T5TextToSQL`` (inference), so both see the same
+    format. Table embeddings are computed once per database and cached.
+
+    Args:
+        dataset, split: Which tables.json to use (``common.paths.tables_json``).
+        config: The experiment config: its ``schema:`` and ``retrieval:``
+            sections, and ``training.max_input_length`` for the adaptive mode.
+        tokenizer: The T5 tokenizer, for counting tokens. Load it with
+            ``approach2_t5.modeling.load_tokenizer``.
+        embedder: An object with ``encode(texts)``; default a
+            SentenceTransformerEmbedder for ``retrieval.embedding_model``.
+    """
+
+    def __init__(self, dataset: str, split: str, config: Mapping[str, Any], tokenizer, embedder=None):
+        from shared.retrieval import SentenceTransformerEmbedder, TableRetriever
+
+        self.dataset = dataset
+        self.split = split
+        self.schema_options = SchemaOptions.from_config(config)
+        self.options = RetrievalOptions.from_config(config)
+        self.max_input_length = int((config.get("training") or {}).get("max_input_length", 512))
+        self.tokenizer = tokenizer
+        if embedder is None:
+            embedder = SentenceTransformerEmbedder(self.options.embedding_model)
+        self.retriever = TableRetriever(paths.tables_json(dataset, split), embedder)
+        # Totals over every build() call, for the log line.
+        self.questions = self.kept_tables = self.full_tables = self.reduced = 0
+
+    def serialize_options(self, db_id: str) -> dict[str, Any]:
+        """serialize_schema keyword arguments for ``db_id``, from the schema options."""
+        options: dict[str, Any] = {
+            "include_types": self.schema_options.include_types,
+            "include_keys": self.schema_options.include_keys,
+            "lowercase": self.schema_options.lowercase,
+        }
+        if self.schema_options.sample_values > 0:
+            options["sample_values"] = self.schema_options.sample_values
+            options["db_path"] = str(paths.db_path(self.dataset, db_id, self.split))
+        return options
+
+    def build(self, rows: Sequence[Mapping[str, Any]]) -> list[str]:
+        """The model input of each row (dicts with question, db_id, evidence), in order."""
+        queries = [(r["question"], r["db_id"], r.get("evidence")) for r in rows]
+        all_scores = self.retriever.score_tables_batch(queries)
+        texts = []
+        for (question, db_id, evidence), scores in zip(queries, all_scores):
+            serialize = self.serialize_options(db_id)
+
+            def build_input(schema_text, q=question, d=db_id, e=evidence):
+                return format_input(q, d, schema_text, e)
+
+            if self.options.mode == "adaptive":
+                mode = {"max_input_tokens": self.max_input_length, "build_input": build_input}
+            else:
+                mode = {"token_budget": self.options.schema_budget}
+            selection = self.retriever.select(
+                db_id, scores, tokenizer=self.tokenizer,
+                expand_foreign_keys=self.options.expand_foreign_keys,
+                serialize_options=serialize, **mode,
+            )
+            texts.append(build_input(self.retriever.schema_text(db_id, selection.tables, serialize)))
+
+            num_tables = len(self.retriever.schemas[db_id].tables)
+            self.questions += 1
+            self.kept_tables += len(selection.tables)
+            self.full_tables += num_tables
+            self.reduced += len(selection.tables) < num_tables
+        return texts
+
+    def summary(self) -> str:
+        """One line: average tables kept and how many inputs lost tables."""
+        n = max(self.questions, 1)
+        return (f"retrieval ({self.options.mode}) on {self.dataset} {self.split}: "
+                f"{self.kept_tables / n:.2f} / {self.full_tables / n:.2f} tables kept on average, "
+                f"{self.reduced}/{self.questions} inputs had tables removed")
+
+
+# ---------------------------------------------------------------------------
 # Examples
 # ---------------------------------------------------------------------------
 
 
 def build_examples(
-    dataset: str, split: str, config: Mapping[str, Any]
+    dataset: str,
+    split: str,
+    config: Mapping[str, Any],
+    tokenizer=None,
+    embedder=None,
 ) -> list[dict[str, str]]:
     """Build T5 training/eval examples for one dataset split.
 
@@ -182,13 +342,36 @@ def build_examples(
             so a model trained on one dataset can be evaluated on the other.
         split: ``"train"``, ``"val"``, ``"dev"``, or ``"test"`` (Spider only),
             as in data/processed/.
-        config: The experiment config. Only its ``schema:`` section is used here.
+        config: The experiment config. Its ``schema:`` and ``retrieval:``
+            sections are used here.
+        tokenizer: Only used with retrieval enabled, to count tokens. Loaded
+            from ``model_checkpoint`` if not given.
+        embedder: Only used with retrieval enabled; see :class:`RetrievalInputs`.
 
     Returns:
         One dict per question, in file order, with keys ``id``, ``db_id``,
         ``input_text``, and ``target_text``.
     """
     rows = read_jsonl(paths.jsonl_path(dataset, split))
+
+    if RetrievalOptions.from_config(config).enabled:
+        if tokenizer is None:
+            from approach2_t5.modeling import load_tokenizer
+
+            tokenizer, _ = load_tokenizer(config["model_checkpoint"])
+        inputs = RetrievalInputs(dataset, split, config, tokenizer, embedder)
+        texts = inputs.build(rows)
+        print(inputs.summary())
+        return [
+            {
+                "id": row["id"],
+                "db_id": row["db_id"],
+                "input_text": text,
+                "target_text": normalize_sql(row["gold_sql"]),
+            }
+            for row, text in zip(rows, texts)
+        ]
+
     schema_text = SchemaTextBuilder(dataset, split, SchemaOptions.from_config(config))
 
     examples = []
@@ -281,10 +464,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     max_input_length = int(training.get("max_input_length", 512))
     max_target_length = int(training.get("max_target_length", 256))
 
-    examples = build_examples(dataset, args.split, config)
-    print(f"{dataset} {args.split}: {len(examples)} examples")
-    print(f"schema options: {SchemaOptions.from_config(config)}")
-
     # Imported here so that building examples (and the tests) need no transformers.
     from transformers.utils import logging as hf_logging
 
@@ -296,6 +475,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     # The same tokenizer as training (with the added SQL tokens), so the
     # lengths match what the model sees. Loads no model weights.
     tokenizer, _ = load_tokenizer(config["model_checkpoint"])
+
+    examples = build_examples(dataset, args.split, config, tokenizer=tokenizer)
+    print(f"{dataset} {args.split}: {len(examples)} examples")
+    print(f"schema options: {SchemaOptions.from_config(config)}")
+    print(f"retrieval options: {RetrievalOptions.from_config(config)}")
 
     print(f"token lengths ({config['model_checkpoint']}):")
     input_lengths = token_lengths(tokenizer, [e["input_text"] for e in examples])
