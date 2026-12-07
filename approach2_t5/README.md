@@ -94,7 +94,7 @@ General rules for both platforms:
 
 ### Kaggle
 
-1. Upload `text2sql_spider_data.zip` as a private Kaggle Dataset (*Datasets → New dataset*), e.g. named `text2sql-spider`. Kaggle unzips it to `/kaggle/input/text2sql-spider/`.
+1. Upload `text2sql_spider_data.zip` as a private Kaggle Dataset (*Datasets → New dataset*), e.g. named `text2sql-spider`. Kaggle unzips it under `/kaggle/input/datasets/<username>/<dataset>/` (the exact depth can vary, so the notebook below searches for it).
 2. New notebook. In *Settings*, turn on *Accelerator: GPU* (T4 ×2 or P100, both fp32) and *Internet*. Then *Add input* → your dataset.
 3. In the notebook:
 
@@ -110,13 +110,24 @@ General rules for both platforms:
    %cd /kaggle/working/text-to-sql
    !grep -v '^torch==' requirements.txt > /tmp/req-notorch.txt && pip install -q -r /tmp/req-notorch.txt
    !python -c "import nltk; nltk.download('punkt', quiet=True); nltk.download('punkt_tab', quiet=True)"
-   # /kaggle/input is read-only; copy the data to writable local disk.
-   !cp -r /kaggle/input/text2sql-spider/data /tmp/
+   ```
+
+   ```python
+   # /kaggle/input is read-only, and datasets are mounted under
+   # /kaggle/input/datasets/<username>/<dataset>/. Find the data folder and copy it to local disk.
+   import glob, os, shutil
+   hits = glob.glob("/kaggle/input/**/data/spider/tables.json", recursive=True)
+   assert len(hits) == 1, f"expected one data/spider/tables.json under /kaggle/input, found {hits}"
+   data_dir = os.path.dirname(os.path.dirname(hits[0]))   # .../data
+   shutil.copytree(data_dir, "/tmp/data", dirs_exist_ok=True)
+   print("copied", data_dir, "-> /tmp/data")
+   assert os.path.isfile("/tmp/data/spider/tables.json")
+   ```
+
+   ```bash
    !python -m pytest -q
    !python -m approach2_t5.train --config configs/t5_spider_base.yaml --resume
    ```
-
-   (If Kaggle extracted the zip one level deeper, adjust the `cp` path so that `/tmp/data/spider/tables.json` exists.)
 
 4. **Keeping checkpoints:** only `/kaggle/working` (20 GB) is saved, and only when you *Save Version* (Save & Run All runs the notebook start to end within the 12-hour limit, then keeps `/kaggle/working`). `outputs/` is inside the clone in `/kaggle/working`, so a saved version keeps it. To continue in a later session, add the previous version's output as an input, then copy its `outputs/` back before training with `--resume`:
 

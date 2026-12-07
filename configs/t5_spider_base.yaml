@@ -32,7 +32,8 @@ training:
   weight_decay: 0.01
   warmup_ratio: 0.05
   lr_scheduler_type: linear
-  # Precision is chosen by train.py: bf16 if the GPU supports it, otherwise fp32.
+  # Precision is chosen by train.py: bf16 if the GPU supports it natively
+  # (compute capability >= 8.0, e.g. A100/L4), otherwise fp32 (e.g. T4).
   # fp16 is never used (T5 is unstable in fp16).
 
   # Model selection: generate SQL for spider val (greedy), score it with

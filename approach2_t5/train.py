@@ -91,13 +91,33 @@ def experiment_dir(config: Mapping[str, Any]) -> str:
     return os.path.join(paths.REPO_DIR, "outputs", config["experiment_name"])
 
 
-def choose_precision() -> str:
-    """"bf16" if a CUDA GPU supports it, otherwise "fp32". T5 is unstable in fp16, so never fp16."""
+def native_bf16_supported() -> bool:
+    """True only if the GPU computes in bf16 natively (Ampere, compute capability 8.0, or newer).
+
+    torch.cuda.is_bf16_supported() also returns True when bf16 is only emulated,
+    e.g. on a T4 (7.5), where it is slow. So emulation is excluded: with
+    ``including_emulation=False`` when the installed torch has that argument,
+    otherwise by checking the compute capability.
+    """
+    import inspect
+
     import torch
 
-    if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
-        return "bf16"
-    return "fp32"
+    if not torch.cuda.is_available():
+        return False
+    try:
+        accepts_flag = "including_emulation" in inspect.signature(torch.cuda.is_bf16_supported).parameters
+    except (TypeError, ValueError):
+        accepts_flag = False
+    if accepts_flag:
+        return bool(torch.cuda.is_bf16_supported(including_emulation=False))
+    major, _ = torch.cuda.get_device_capability()
+    return major >= 8
+
+
+def choose_precision() -> str:
+    """"bf16" if the GPU supports it natively, otherwise "fp32". T5 is unstable in fp16, so never fp16."""
+    return "bf16" if native_bf16_supported() else "fp32"
 
 
 def check_config(config: Mapping[str, Any]) -> None:
