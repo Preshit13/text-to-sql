@@ -66,13 +66,43 @@ def test_fp16_is_rejected():
         train.check_config({"training": {"fp16": True}})
 
 
+def fake_gpu(monkeypatch, capability, has_emulation_flag):
+    """Mock a CUDA device with the given compute capability.
+
+    Like real torch, is_bf16_supported() says True for any CUDA GPU when
+    emulation counts, and only for capability >= 8.0 natively.
+    """
+    native = capability >= (8, 0)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: capability)
+    if has_emulation_flag:
+        def is_bf16_supported(including_emulation=True):
+            return True if including_emulation else native
+    else:
+        def is_bf16_supported():  # older torch: no argument; emulation counts
+            return True
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", is_bf16_supported)
+
+
+@pytest.mark.parametrize("has_emulation_flag", [True, False])
 @pytest.mark.parametrize(
-    "cuda, bf16, expected", [(False, False, "fp32"), (True, False, "fp32"), (True, True, "bf16")]
+    "capability, expected",
+    [((7, 5), "fp32"),   # T4: bf16 only emulated
+     ((7, 0), "fp32"),   # V100
+     ((6, 0), "fp32"),   # P100
+     ((8, 0), "bf16"),   # A100
+     ((8, 9), "bf16"),   # L4
+     ((9, 0), "bf16")],  # H100
 )
-def test_choose_precision(monkeypatch, cuda, bf16, expected):
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
-    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: bf16)
+def test_choose_precision_needs_native_bf16(monkeypatch, capability, expected, has_emulation_flag):
+    fake_gpu(monkeypatch, capability, has_emulation_flag)
     assert train.choose_precision() == expected
+
+
+def test_choose_precision_without_gpu(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    assert train.choose_precision() == "fp32"
 
 
 def test_training_args_select_by_execution_accuracy(tmp_path):
