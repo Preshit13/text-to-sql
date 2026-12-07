@@ -131,9 +131,11 @@ def test_spider_input_format(fake_data):
 
 def test_bird_input_with_evidence(fake_data):
     example = build_examples("bird", "dev", config_with())[0]
+    # Evidence comes right after the question, before db_id and schema, so
+    # truncation from the end can only cut schema text.
     assert example["input_text"] == (
-        "Which product sold most? | shop | Product: Product_ID, Name | Sale: Sale_ID, Product_ID"
-        " | evidence: most refers to MAX(count)"
+        "Which product sold most? | evidence: most refers to MAX(count) | shop"
+        " | Product: Product_ID, Name | Sale: Sale_ID, Product_ID"
     )
 
 
@@ -141,7 +143,13 @@ def test_bird_input_with_evidence(fake_data):
 def test_bird_input_without_evidence(fake_data, index):
     example = build_examples("bird", "dev", config_with())[index]
     assert "evidence" not in example["input_text"]
-    assert example["input_text"].startswith(BIRD_ROWS[index]["question"] + " | ")
+    db_id = BIRD_ROWS[index]["db_id"]
+    assert example["input_text"].startswith(f"{BIRD_ROWS[index]['question']} | {db_id} | ")
+
+
+def test_format_input_order():
+    assert format_input("q", "db", "t: a") == "q | db | t: a"
+    assert format_input("q", "db", "t: a | u: b", evidence="e") == "q | evidence: e | db | t: a | u: b"
 
 
 def test_format_input_ignores_whitespace_only_evidence():

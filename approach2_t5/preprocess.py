@@ -2,9 +2,13 @@
 
 Each example becomes::
 
-    input_text:  "<question> | <db_id> | <serialized schema>"
-                 plus " | evidence: <evidence>" for BIRD questions that have evidence
+    input_text:  "<question> | <db_id> | <serialized schema>", or for BIRD
+                 questions that have evidence
+                 "<question> | evidence: <evidence> | <db_id> | <serialized schema>"
     target_text: the gold SQL, whitespace collapsed to single spaces
+
+The evidence comes before the schema so that truncation at max_input_length
+(which cuts from the end) only ever cuts schema text, never the evidence.
 
 The schema text comes from common.schema.serialize_schema, with the options in
 the config's ``schema:`` section, so it matches what the other approaches see.
@@ -103,15 +107,17 @@ def normalize_sql(sql: str) -> str:
 def format_input(
     question: str, db_id: str, schema_text: str, evidence: str | None = None
 ) -> str:
-    """Build the model input: ``question | db_id | schema [| evidence: ...]``.
+    """Build the model input: ``question [| evidence: ...] | db_id | schema``.
 
     The evidence part is added only if ``evidence`` is non-empty after
-    stripping whitespace. Training and inference should both use this
-    function, so the format is the same in both.
+    stripping whitespace. It goes before the schema, so truncating a long
+    input cuts the end of the schema and never the evidence. Training and
+    inference should both use this function, so the format is the same in both.
     """
-    parts = [normalize_whitespace(question), db_id, schema_text]
+    parts = [normalize_whitespace(question)]
     if evidence is not None and evidence.strip():
         parts.append("evidence: " + normalize_whitespace(evidence))
+    parts += [db_id, schema_text]
     return FIELD_SEPARATOR.join(parts)
 
 
@@ -280,13 +286,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     print(f"schema options: {SchemaOptions.from_config(config)}")
 
     # Imported here so that building examples (and the tests) need no transformers.
-    from transformers import AutoTokenizer
     from transformers.utils import logging as hf_logging
+
+    from approach2_t5.modeling import load_tokenizer
 
     # Silence the "sequence is longer than the model maximum" warning: measuring
     # those long sequences is the point of this script.
     hf_logging.set_verbosity_error()
-    tokenizer = AutoTokenizer.from_pretrained(config["model_checkpoint"])
+    # The same tokenizer as training (with the added SQL tokens), so the
+    # lengths match what the model sees. Loads no model weights.
+    tokenizer, _ = load_tokenizer(config["model_checkpoint"])
 
     print(f"token lengths ({config['model_checkpoint']}):")
     input_lengths = token_lengths(tokenizer, [e["input_text"] for e in examples])

@@ -13,11 +13,17 @@ reports, for each candidate checkpoint:
 
 It does not change anything. Run from the repo root:
 
-    python -m approach2_t5.tokenizer_check
+    python -m approach2_t5.tokenizer_check            # the tokenizers as published
+    python -m approach2_t5.tokenizer_check --fixed    # as we train with them
+
+``--fixed`` loads each tokenizer through approach2_t5.modeling.load_tokenizer,
+i.e. with "<" and "`" added and the pre-tokenizer fix, and checks that only the
+accepted one-off characters (ACCEPTED_LOST) are still lost.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 from collections import Counter
 from dataclasses import dataclass, field
@@ -43,6 +49,10 @@ SQL_TOKENS = [
 ]
 
 SNIPPET_RADIUS = 40
+
+# Characters we decided to leave unrepresentable: each appears in a single
+# literal or name, too rare to be worth a new token.
+ACCEPTED_LOST = {"í", "ǵ"}  # í, ǵ
 
 
 # ---------------------------------------------------------------------------
@@ -136,13 +146,21 @@ class CheckpointReport:
     cleanup_changes: int                    # queries changed by the default decode cleanup
 
 
-def check_checkpoint(checkpoint: str, corpus: Corpus) -> CheckpointReport:
+def check_checkpoint(checkpoint: str, corpus: Corpus, fixed: bool = False) -> CheckpointReport:
+    """Check one tokenizer. With ``fixed``, load it the way training does (modeling.load_tokenizer)."""
     from transformers import AutoTokenizer
     from transformers.utils import logging as hf_logging
 
     # Silence "sequence is longer than the model maximum": we only encode, never run the model.
     hf_logging.set_verbosity_error()
-    tokenizer = AutoTokenizer.from_pretrained(checkpoint)
+    if fixed:
+        from approach2_t5.modeling import load_tokenizer
+
+        tokenizer, _ = load_tokenizer(checkpoint)
+        label = f"{checkpoint} + SQL tokens"
+    else:
+        tokenizer = AutoTokenizer.from_pretrained(checkpoint)
+        label = checkpoint
 
     all_chars = sorted(set(corpus.sql_char_counts) | set(corpus.schema_char_counts))
     lost_chars = []
@@ -174,7 +192,7 @@ def check_checkpoint(checkpoint: str, corpus: Corpus) -> CheckpointReport:
             cleanup_changes += 1
 
     return CheckpointReport(
-        checkpoint=checkpoint,
+        checkpoint=label,
         vocab_size=len(tokenizer),
         lost_chars=lost_chars,
         lost_sql_tokens=lost_sql_tokens,
@@ -274,7 +292,58 @@ apart from cases you decide to accept."""
     )
 
 
-def main() -> None:
+def fixed_verdict(report: CheckpointReport, corpus: Corpus) -> tuple[bool, list[str]]:
+    """Whether a fixed tokenizer loses only ACCEPTED_LOST characters, and why not if it doesn't.
+
+    Lost operators that never occur in the gold SQL or schemas (e.g. "{", "~")
+    are listed in the report but do not fail the check.
+    """
+    problems = []
+    unexpected = sorted({c for c, _ in report.lost_chars} - ACCEPTED_LOST)
+    if unexpected:
+        problems.append(f"unexpected lost characters: {unexpected}")
+    used_ops = [
+        t for t, _ in report.lost_sql_tokens
+        if any(t in text for text in corpus.sql) or any(t in text for text in corpus.schema)
+    ]
+    if used_ops:
+        problems.append(f"lost SQL operators that occur in the data: {used_ops}")
+    if report.failed_without_lost_chars:
+        problems.append(
+            f"{len(report.failed_without_lost_chars)} gold queries fail without any lost character"
+        )
+    return not problems, problems
+
+
+def print_fixed_summary(reports: list[CheckpointReport], corpus: Corpus) -> bool:
+    n_sql = len(corpus.sql)
+    print("\n=== Summary (with SQL tokens added) ===")
+    print(f"accepted lost characters: {sorted(ACCEPTED_LOST)}")
+    all_ok = True
+    for report in reports:
+        ok, problems = fixed_verdict(report, corpus)
+        all_ok &= ok
+        lost = sorted(c for c, _ in report.lost_chars)
+        unused_ops = [t for t, _ in report.lost_sql_tokens]
+        print(
+            f"{'OK  ' if ok else 'FAIL'} {report.checkpoint}: lost {lost}, "
+            f"failed gold SQL {report.failed_queries} / {n_sql}"
+            + (f" (also lost, unused in the data: {unused_ops})" if unused_ops and ok else "")
+        )
+        for problem in problems:
+            print(f"       {problem}")
+    return all_ok
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "--fixed",
+        action="store_true",
+        help="check the tokenizers with '<' and '`' added, as loaded for training",
+    )
+    args = parser.parse_args(argv)
+
     print(f"HF_HOME = {os.environ.get('HF_HOME', '(not set: default cache)')}")
     corpus = collect_corpus()
     print(
@@ -284,10 +353,14 @@ def main() -> None:
     )
     reports = []
     for checkpoint in CANDIDATE_CHECKPOINTS:
-        report = check_checkpoint(checkpoint, corpus)
+        report = check_checkpoint(checkpoint, corpus, fixed=args.fixed)
         print_report(report, corpus)
         reports.append(report)
-    print_summary(reports, corpus)
+    if args.fixed:
+        if not print_fixed_summary(reports, corpus):
+            raise SystemExit(1)
+    else:
+        print_summary(reports, corpus)
 
 
 if __name__ == "__main__":
