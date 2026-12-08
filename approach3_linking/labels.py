@@ -99,7 +99,14 @@ def extract_links(sql: str, schema: Schema) -> Links:
     for scope in scopes:
         for table in _scope_tables(scope, schema).values():
             tables.add(table.name)
-        for node in scope.columns:
+        # scope.columns leaves out unqualified columns in HAVING, because
+        # they could be select aliases, e.g. bikes_available in
+        # "HAVING avg(bikes_available) > 10". Add them back; an alias simply
+        # doesn't match the schema and is ignored. Columns of subqueries
+        # inside HAVING were already seen in their own, inner scope.
+        having = scope.expression.args.get("having")
+        having_columns = list(having.find_all(exp.Column)) if having else []
+        for node in scope.columns + having_columns:
             if id(node) in seen:
                 continue
             seen.add(id(node))
