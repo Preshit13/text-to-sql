@@ -1,1 +1,5 @@
 approach,dataset,setting,metric,value,date,notes
+t5,spider_dev,base_selfcorrect_off,execution_accuracy,51.16,2026-12-07,"flan-t5-base, best checkpoint epoch 18"
+t5,spider_dev,base_selfcorrect_off,execution_success_rate,65.96,2026-12-07,"flan-t5-base, best checkpoint epoch 18"
+t5,spider_dev,base_selfcorrect_off,spider_official_execution_accuracy,51.80,2026-12-07,"flan-t5-base, best checkpoint epoch 18"
+t5,spider_dev,base_selfcorrect_off,exact_match,50.70,2026-12-07,"flan-t5-base, best checkpoint epoch 18"
