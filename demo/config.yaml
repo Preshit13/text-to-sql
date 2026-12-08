@@ -1,0 +1,72 @@
+# Models and settings of the demo app (demo/backend/app.py).
+#
+# Each entry in `models` is one choice in the app's model menu:
+#
+#   id           unique id, used in API requests (letters, digits, - and _)
+#   name         display name in the UI
+#   description  one short sentence shown under the name
+#   type         which loader builds it (demo/backend/registry.py, LOADERS). "t5" is
+#                approach2_t5.model.T5TextToSQL. A new approach adds its own loader there.
+#   config       the experiment config the checkpoint was trained with (repo-relative)
+#   checkpoint   the checkpoint directory (repo-relative)
+#   trained_on   optional, shown as a hint in the UI
+#   enabled      false shows the model as "coming soon" and it can't be selected
+#
+# The first enabled model is the default. To add the Spider + BIRD T5 model once
+# outputs/t5_spiderbird_retrieval/best exists, set `enabled: true` on its entry below.
+# Its config has retrieval enabled, so the app also shows which tables retrieval kept.
+
+models:
+  - id: t5-spider
+    name: T5-base · Spider
+    description: FLAN-T5-base fully fine-tuned on Spider, full schema as input.
+    type: t5
+    config: configs/t5_spider_base.yaml
+    checkpoint: outputs/t5_spider_base/best
+    trained_on: [spider]
+    enabled: true
+
+  - id: t5-spiderbird-retrieval
+    name: T5-base · Spider + BIRD
+    description: FLAN-T5-base fine-tuned on Spider and BIRD, with table retrieval.
+    type: t5
+    config: configs/t5_spiderbird_retrieval.yaml
+    checkpoint: outputs/t5_spiderbird_retrieval/best
+    trained_on: [spider, bird]
+    enabled: false
+
+  - id: qwen-sft-dpo
+    name: Qwen 1.7B (SFT + DPO)
+    description: Decoder-only LLM, supervised fine-tuning then preference optimization.
+    type: qwen
+    config: null
+    checkpoint: null
+    enabled: false
+
+  - id: linking-generator
+    name: Schema linking + generator
+    description: A classifier picks the relevant schema items, then a small model writes the SQL.
+    type: linking
+    config: null
+    checkpoint: null
+    enabled: false
+
+# How many beam candidates to generate per question. They are run in order and
+# the first one that executes is returned (execution-guided fallback).
+num_candidates: 4
+
+execution:
+  timeout_seconds: 10   # per query, enforced by eval.sql_exec.execute_sql
+  row_cap: 500          # rows sent to the browser
+  count_limit: 100000   # rows counted for "N rows total"; more is shown as "100,000+"
+
+# Schema-based ambiguity check (shared/ambiguity.py, SchemaAmbiguityDetector).
+# It needs only the small sentence embedding model all-MiniLM-L6-v2 (~90 MB, cached in
+# HF_HOME, shared with T5 retrieval), so it is on by default. The UI can turn it off
+# per question. On AmbiQT it flags about 14% of unambiguous Spider questions (11% of the
+# app's Spider example chips, before the app drops pairs that are the two ends of one
+# foreign key), so the clarifying card always offers "answer as written".
+ambiguity:
+  enabled: true
+  embedding_model: sentence-transformers/all-MiniLM-L6-v2
+  threshold: 0.84

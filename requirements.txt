@@ -17,3 +17,10 @@ pytest==9.2.0
 sqlparse==0.6.1
 nltk==3.10.4
 gdown==6.5.2
+
+# Demo app (demo/): the FastAPI backend and its server. httpx is only needed
+# by FastAPI's TestClient in demo/backend/tests/. The frontend's packages are
+# in demo/frontend/package.json (npm).
+fastapi==0.165.2
+uvicorn==0.56.0
+httpx==0.29.0
