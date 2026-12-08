@@ -139,8 +139,8 @@ def train(args: argparse.Namespace) -> None:
     print("questions %d, training pairs %d, positive %.1f%%" % (len(rows), len(pairs), 100 * positive / len(pairs)))
 
     device = _device()
-    tokenizer = AutoTokenizer.from_pretrained(ENCODER)
-    model = AutoModelForSequenceClassification.from_pretrained(ENCODER, num_labels=2).to(device).train()
+    tokenizer = AutoTokenizer.from_pretrained(args.encoder)
+    model = AutoModelForSequenceClassification.from_pretrained(args.encoder, num_labels=2).to(device).train()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     total = (len(pairs) // args.batch + 1) * args.epochs
     # 500 warmup steps, then linear decay to 0
@@ -223,12 +223,27 @@ def score(args: argparse.Namespace) -> None:
     print("wrote", args.out, len(rows))
 
 
+def config_defaults(config: dict) -> dict:
+    """``train`` options taken from a config's ``classifier:`` section and ``train_data``."""
+    c = config.get("classifier") or {}
+    names = {"checkpoint": "out", "encoder": "encoder", "epochs": "epochs", "learning_rate": "lr",
+             "batch_size": "batch", "negatives": "negatives", "pos_weight": "pos_weight"}
+    out = {arg: c[key] for key, arg in names.items() if key in c}
+    if "train_data" in config:
+        out["data"] = ",".join(config["train_data"])
+    if "seed" in config:
+        out["seed"] = config["seed"]
+    return out
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(required=True)
     t = sub.add_parser("train")
+    t.add_argument("--config", help="experiment YAML; its classifier: section sets the defaults below")
+    t.add_argument("--encoder", default=ENCODER)
     t.add_argument("--data", default="spider_train,bird_train")
-    t.add_argument("--out", required=True, help="checkpoint folder, e.g. checkpoints/linker")
+    t.add_argument("--out", help="checkpoint folder, e.g. checkpoints/linker")
     t.add_argument("--epochs", type=int, default=2)
     t.add_argument("--lr", type=float, default=2e-5)
     t.add_argument("--batch", type=int, default=64)
@@ -243,6 +258,14 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--out", required=True)
     s.set_defaults(func=score)
     args = parser.parse_args(argv)
+    if getattr(args, "config", None):
+        import yaml
+
+        with open(args.config, encoding="utf-8") as f:
+            t.set_defaults(**config_defaults(yaml.safe_load(f)))
+        args = parser.parse_args(argv)   # parse again so command-line options win over the config
+    if args.func is train and not args.out:
+        parser.error("train needs --out or a config with classifier.checkpoint")
     args.func(args)
 
 

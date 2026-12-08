@@ -1,0 +1,38 @@
+# Ablation for approach 3: the same generator trained and run on the full schema (no linking).
+# Compare with configs/linking_spiderbird_qwen05b.yaml to see what linking adds.
+#
+#   python -m approach3_linking.generator train --config configs/linking_spiderbird_fullschema.yaml
+#   python -m approach3_linking.generator predict --config configs/linking_spiderbird_fullschema.yaml \
+#       --data spider_dev --out outputs/approach3/fullschema__spider_dev.jsonl
+
+experiment_name: linking_spiderbird_fullschema
+approach: linking
+dataset: spider
+seed: 42
+train_data: [spider_train, bird_train]
+
+schema:
+  include_types: true
+  include_keys: true
+  sample_values: 0
+  lowercase: false
+
+generator:
+  base_model: Qwen/Qwen2.5-Coder-0.5B-Instruct
+  checkpoint: checkpoints/linking_generator_full
+  train_schema: full
+  lora_r: 64
+  lora_alpha: 128
+  lora_dropout: 0.05
+  learning_rate: 2.0e-4
+  epochs: 3
+  batch_size: 8
+  gradient_accumulation_steps: 2
+  max_length: 2048 # full schemas are longer
+
+inference:
+  schema: full
+  num_candidates: 1
+  temperature: 0.7
+  max_new_tokens: 256
+  setting: full_schema_generator

@@ -1,0 +1,66 @@
+# Approach 3: schema linking classifier + small SQL generator, trained on Spider + BIRD.
+# Settings follow Harsh's runs of 2026-12-05 (see approach3_linking/README.md).
+# Data paths come from common/paths.py (set TEXT2SQL_DATA_DIR to move the data).
+#
+# 1. Train the classifier and score a split (GPU for the full data):
+#      python -m approach3_linking.classifier train --config configs/linking_spiderbird_qwen05b.yaml
+#      python -m approach3_linking.classifier score --ckpt checkpoints/linker --data spider_dev \
+#          --out outputs/approach3/link_spider_dev.jsonl
+# 2. Train the generator:
+#      python -m approach3_linking.generator train --config configs/linking_spiderbird_qwen05b.yaml
+# 3. Predict and score:
+#      python -m approach3_linking.generator predict --config configs/linking_spiderbird_qwen05b.yaml \
+#          --data spider_dev --scores outputs/approach3/link_spider_dev.jsonl \
+#          --out outputs/approach3/linked__spider_dev.jsonl
+#      python -m eval.evaluate --pred outputs/approach3/linked__spider_dev.jsonl --dataset spider \
+#          --approach linking --setting linked_schema --notes "configs/linking_spiderbird_qwen05b.yaml"
+
+experiment_name: linking_spiderbird_qwen05b
+approach: linking
+dataset: spider # dataset for model.py's schemas; predict/score take --data
+seed: 42
+train_data: [spider_train, bird_train]
+
+classifier:
+  encoder: FacebookAI/roberta-base
+  checkpoint: checkpoints/linker # git-ignored
+  epochs: 2
+  learning_rate: 2.0e-5
+  batch_size: 64
+  negatives: 12 # unused columns sampled per question, half from used tables
+  pos_weight: 2.0 # loss weight of the positive (used) class
+
+pruning:
+  tau_t: 0.02 # table cutoff
+  tau_c: 0.01 # column cutoff
+  bridge: true # keep a table with foreign keys to two kept tables
+
+# Options passed to common.schema.serialize_schema for the generator's input.
+schema:
+  include_types: true
+  include_keys: true
+  sample_values: 0
+  lowercase: false
+
+generator:
+  base_model: Qwen/Qwen2.5-Coder-0.5B-Instruct
+  checkpoint: checkpoints/linking_generator # LoRA adapter, git-ignored
+  # Schema the generator is trained on: gold tables and columns plus 0-2 random extra
+  # tables and 1-4 random extra columns per table ("noise"), only gold ("gold"), or the
+  # whole schema ("full", the ablation).
+  train_schema: noise
+  lora_r: 64
+  lora_alpha: 128
+  lora_dropout: 0.05
+  learning_rate: 2.0e-4
+  epochs: 3
+  batch_size: 8
+  gradient_accumulation_steps: 2
+  max_length: 1024 # prompt + SQL, in tokens; longer examples are skipped in training
+
+inference:
+  schema: linked # linked (classifier + pruning), oracle (gold links), or full
+  num_candidates: 1 # the first candidate is greedy, the rest are samples
+  temperature: 0.7
+  max_new_tokens: 256
+  setting: linked_schema # the "setting" column in results/results.csv
