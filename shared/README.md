@@ -97,3 +97,53 @@ Results with all-MiniLM-L6-v2 and bridge tables on:
 | adaptive 512 | (Spider dev: 100.0 / 0.0%) | 92.7 / 1.2% |
 
 The recommended setting for T5 is the adaptive 512 budget. On BIRD dev it beats every fixed budget (92.7% strict recall vs. 91.3% for `budget=448`, and 1.2% of inputs over the limit vs. 2.2%). The remaining 1.2% are questions whose single best table is already too long. On Spider it removes tables only from the few inputs that are too long.
+
+## Ambiguity check (`shared/ambiguity.py`)
+
+Flags a question that fits more than one reading of the schema and writes a clarifying question to ask the user, such as `Did you mean "artist" or "performer"?`, instead of guessing. Two detectors return the same `AmbiguityResult` (`ambiguous`, `score`, `alternatives`, `clarification`):
+
+- **`SchemaAmbiguityDetector`** needs no text-to-SQL model. Among the tables (and, separately, the columns) most similar to the question, it looks for two near-duplicates that match the question about equally well (within `margin`). Tables are compared as `name: columns`. Columns of the same table are compared by name, and columns of different tables together with their table name, so a name many tables share (`stadium.name`, `singer.name`) doesn't look like a duplicate. Key-like columns (`*_id`) are skipped. It uses the same embedder as retrieval.
+- **`CandidateAmbiguityDetector`** works with any `TextToSQLModel`. It asks for the top `top_n` SQL candidates, reduces each to the tables and columns it uses (`approach3_linking.labels.extract_links`), and flags the question when they differ. The clarification asks about the first difference.
+
+```python
+from common import paths
+from common.schema import load_schemas
+from shared.ambiguity import CandidateAmbiguityDetector, SchemaAmbiguityDetector
+from shared.retrieval import SentenceTransformerEmbedder
+
+schema = load_schemas(paths.tables_json("spider", "dev"))[db_id]
+
+result = SchemaAmbiguityDetector(SentenceTransformerEmbedder()).check(question, schema, evidence)
+result = CandidateAmbiguityDetector(top_n=2).check_model(model, question, db_id, schema, evidence)
+if result.ambiguous:
+    print(result.clarification)
+```
+
+### Evaluating on AmbiQT
+
+```bash
+python -m shared.eval_ambiguity --detector schema
+python -m shared.eval_ambiguity --detector candidates --candidates outputs/cands.jsonl
+```
+
+AmbiQT keeps Spider's questions word for word and makes the *schema* ambiguous: column synonyms (`artist_name` / `performer_name`), table synonyms (`artist` / `performer`), a table split in two (`singer` + `singer_country`), and an extra table of precomputed aggregates (`singer_age.avg_age`). Positives are the 3,046 AmbiQT validation questions on their ambiguous schemas. Negatives are the same 992 distinct questions on the original Spider schemas, names only, since AmbiQT's schemas have no types or keys. The schema detector's threshold is tuned on AmbiQT train (500 questions per type, seed 42) for the best recall minus false positive rate. Best F1 would flag almost everything, because AmbiQT has about three ambiguous questions per original one.
+
+| Column | Meaning |
+|--------|---------|
+| AUC | how well the score separates ambiguous from original questions (0.5 = chance) |
+| recall | % of ambiguous questions flagged |
+| right pair | % of flagged questions whose two alternatives are the two readings of the gold queries |
+
+Schema detector, all-MiniLM-L6-v2, threshold 0.846 (tuned):
+
+| Ambiguity type | n | AUC | recall | right pair |
+|----------------|--:|----:|-------:|-----------:|
+| column synonyms | 1,240 | 0.518 | 11.0% | 18.2% |
+| table synonyms | 1,417 | 0.852 | 67.5% | 89.2% |
+| table split | 288 | 0.898 | 78.5% | 96.0% |
+| precomputed aggregates | 101 | 0.840 | 59.4% | 33.3% |
+| all | 3,046 | 0.720 | 45.3% | 80.9% |
+
+It flags 14.1% of the original questions by mistake, for a balanced accuracy of 65.6%. It works for the three table-level kinds but is at chance on column synonyms: the embedding model sees real synonym pairs (`surname` / `family_name`) as *less* alike than ordinary pairs (`first_name` / `last_name`), and only the question's meaning tells "either one" from "both needed". That is the job of the candidate detector. Three ways of comparing columns were tried and compared on these validation numbers, so they are slightly optimistic; the threshold itself was tuned on train only.
+
+**Candidate detector results:** TODO, once a trained model can produce candidates. Write the candidates JSONL with `{"id": ..., "candidates": [sql, ...]}`, best first. Use the AmbiQT ids for the ambiguous questions and the Spider dev ids for the originals. The model has to see AmbiQT's ambiguous schemas, which `--write-tables outputs/ambiqt_tables.json` writes in tables.json format, one entry per question with its id as `db_id`.
