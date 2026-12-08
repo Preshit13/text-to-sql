@@ -237,6 +237,10 @@ data/*
 checkpoints/
 outputs/
 
+# Demo frontend (npm packages and the production build)
+node_modules/
+demo/frontend/dist/
+
 # Local Claude Code files
 CLAUDE.md
 .claude/

@@ -1,0 +1,194 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Warm palette. Light: cream background, terracotta accent, warm charcoal text.
+   Dark: warm charcoal background. Components use the semantic names below. */
+:root {
+  --bg: #faf7f2;
+  --surface: #fffdfa;
+  --surface-2: #f4efe7;
+  --surface-3: #ece5da;
+  --line: #e8e0d4;
+  --line-strong: #d7ccbc;
+  --fg: #2a2420;
+  --muted: #675d54;
+  --subtle: #9a8e83;
+
+  --primary: #b4532a;
+  --primary-hover: #9b4421;
+  --primary-fg: #fff8f2;
+  --primary-soft: #f7e6da;
+  --primary-ink: #8c3a18;
+
+  --amber: #b97813;
+  --amber-soft: #fbf0d9;
+  --amber-ink: #87560a;
+
+  --success: #3c7a55;
+  --success-soft: #e4f0e7;
+  --danger: #b3382f;
+  --danger-soft: #f9e4e1;
+
+  --code-bg: #fbf8f3;
+  --tok-keyword: #a8451f;
+  --tok-function: #8a5a0e;
+  --tok-string: #477a3d;
+  --tok-number: #8b4f8f;
+  --tok-comment: #9a8e83;
+  --tok-operator: #6b5f55;
+  --tok-ident: #2a2420;
+
+  --shadow-color: 40 25 10;
+  color-scheme: light;
+}
+
+.dark {
+  --bg: #1b1816;
+  --surface: #23201d;
+  --surface-2: #2b2724;
+  --surface-3: #35302b;
+  --line: #3a342f;
+  --line-strong: #4b443d;
+  --fg: #f3ede6;
+  --muted: #b9aea3;
+  --subtle: #8b8077;
+
+  --primary: #e07a4f;
+  --primary-hover: #ea8d66;
+  --primary-fg: #1f1410;
+  --primary-soft: rgb(224 122 79 / 0.15);
+  --primary-ink: #f2a582;
+
+  --amber: #e0a43c;
+  --amber-soft: rgb(224 164 60 / 0.14);
+  --amber-ink: #f0c274;
+
+  --success: #6dbb8a;
+  --success-soft: rgb(109 187 138 / 0.14);
+  --danger: #ef7d72;
+  --danger-soft: rgb(239 125 114 / 0.14);
+
+  --code-bg: #1f1c19;
+  --tok-keyword: #f0946b;
+  --tok-function: #e8bd6a;
+  --tok-string: #9fcf8a;
+  --tok-number: #d3a1e0;
+  --tok-comment: #7f746b;
+  --tok-operator: #b9aea3;
+  --tok-ident: #f3ede6;
+
+  --shadow-color: 0 0 0;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "Cascadia Code", Consolas, monospace;
+
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-subtle: var(--subtle);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-fg: var(--primary-fg);
+  --color-primary-soft: var(--primary-soft);
+  --color-primary-ink: var(--primary-ink);
+  --color-amber: var(--amber);
+  --color-amber-soft: var(--amber-soft);
+  --color-amber-ink: var(--amber-ink);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-code: var(--code-bg);
+
+  --shadow-card: 0 1px 2px rgb(var(--shadow-color) / 0.05), 0 1px 3px rgb(var(--shadow-color) / 0.04);
+  --shadow-raised: 0 4px 12px -2px rgb(var(--shadow-color) / 0.08), 0 2px 4px -2px rgb(var(--shadow-color) / 0.06);
+  --shadow-pop: 0 16px 40px -8px rgb(var(--shadow-color) / 0.18), 0 4px 12px -4px rgb(var(--shadow-color) / 0.1);
+
+  --animate-shimmer: shimmer 1.6s ease-in-out infinite;
+  --animate-progress: progress 1.4s ease-in-out infinite;
+  --animate-fade-in: fade-in 220ms ease-out;
+  --animate-slide-in: slide-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --animate-slide-in-left: slide-in-left 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  @keyframes shimmer {
+    0% { background-position: -400px 0; }
+    100% { background-position: 400px 0; }
+  }
+  @keyframes progress {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(250%); }
+  }
+  @keyframes fade-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes slide-in {
+    from { transform: translateX(100%); }
+    to { transform: none; }
+  }
+  @keyframes slide-in-left {
+    from { transform: translateX(-100%); }
+    to { transform: none; }
+  }
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    font-feature-settings: "cv11", "ss01";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--primary) 28%, transparent);
+  }
+  :focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  /* Calm, thin scrollbars that match the palette. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 1ms !important;
+      transition-duration: 1ms !important;
+    }
+  }
+}
+
+@layer components {
+  .skeleton {
+    background: linear-gradient(90deg, var(--surface-2) 0%, var(--surface-3) 50%, var(--surface-2) 100%);
+    background-size: 800px 100%;
+    animation: var(--animate-shimmer);
+    border-radius: 6px;
+  }
+  .tok-keyword { color: var(--tok-keyword); font-weight: 600; }
+  .tok-function { color: var(--tok-function); }
+  .tok-string { color: var(--tok-string); }
+  .tok-number { color: var(--tok-number); }
+  .tok-comment { color: var(--tok-comment); font-style: italic; }
+  .tok-operator { color: var(--tok-operator); }
+  .tok-ident { color: var(--tok-ident); }
+  .tok-quoted { color: var(--tok-ident); }
+}
