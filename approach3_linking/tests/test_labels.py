@@ -122,6 +122,24 @@ def test_select_alias_and_star_are_ignored(schema):
     assert links.columns == [("Singer", "Age")]
 
 
+def test_unqualified_column_in_having_aggregate(schema):
+    sql = (
+        "SELECT concert_id FROM singer_in_concert GROUP BY concert_id "
+        "HAVING count(DISTINCT singer_id) > 1"
+    )
+    links = extract_links(sql, schema)
+    assert links.columns == [
+        ("Singer_In_Concert", "Concert_ID"),
+        ("Singer_In_Concert", "Singer_ID"),
+    ]
+
+
+def test_select_alias_in_having_is_ignored(schema):
+    sql = "SELECT name, count(*) AS cnt FROM singer GROUP BY name HAVING cnt > 1"
+    links = extract_links(sql, schema)
+    assert links.columns == [("Singer", "Name")]
+
+
 def test_union_collects_both_sides(schema):
     links = extract_links("SELECT name FROM singer UNION SELECT name FROM stadium", schema)
     assert links.tables == ["Singer", "Stadium"]
