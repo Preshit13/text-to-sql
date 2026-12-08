@@ -146,4 +146,20 @@ Schema detector, all-MiniLM-L6-v2, threshold 0.846 (tuned):
 
 It flags 14.1% of the original questions by mistake, for a balanced accuracy of 65.6%. It works for the three table-level kinds but is at chance on column synonyms: the embedding model sees real synonym pairs (`surname` / `family_name`) as *less* alike than ordinary pairs (`first_name` / `last_name`), and only the question's meaning tells "either one" from "both needed". That is the job of the candidate detector. Three ways of comparing columns were tried and compared on these validation numbers, so they are slightly optimistic; the threshold itself was tuned on train only.
 
-**Candidate detector results:** TODO, once a trained model can produce candidates. Write the candidates JSONL with `{"id": ..., "candidates": [sql, ...]}`, best first. Use the AmbiQT ids for the ambiguous questions and the Spider dev ids for the originals. The model has to see AmbiQT's ambiguous schemas, which `--write-tables outputs/ambiqt_tables.json` writes in tables.json format, one entry per question with its id as `db_id`.
+**Candidate detector.** The candidates JSONL has `{"id": ..., "candidates": [sql, ...]}`, best first, with the AmbiQT ids for the ambiguous questions and the Spider dev ids for the originals. The model has to see AmbiQT's ambiguous schemas, which `--write-tables outputs/ambiqt_tables.json` writes in tables.json format, one entry per question with its id as `db_id`.
+
+Candidates from the approach 1 model (Qwen3-1.7B, SFT + DPO; run by Harsh): 8 samples per question at temperature 1.0, duplicates removed, most frequent first. AmbiQT questions were run on the ambiguous schemas (names only), Spider dev questions on the original schemas. No threshold: a question is flagged when the top `n` candidates use different tables or columns.
+
+```bash
+python -m shared.eval_ambiguity --detector candidates --candidates outputs/approach3/ambiqt_candidates.jsonl --top-n 2
+```
+
+| Ambiguity type | n | AUC (top 2) | recall (top 2) | right pair (top 2) | recall (top 3) |
+|----------------|--:|----:|-------:|-----------:|-------:|
+| column synonyms | 1,240 | 0.594 | 38.2% | 13.7% | 50.8% |
+| table synonyms | 1,417 | 0.634 | 46.2% | 17.9% | 60.6% |
+| table split | 288 | 0.549 | 29.2% | 14.3% | 42.0% |
+| precomputed aggregates | 101 | 0.616 | 42.6% | 37.2% | 51.5% |
+| all | 3,046 | 0.609 | 41.2% | 16.7% | 54.6% |
+
+It flags 19.4% of the original questions by mistake with the top 2 candidates (balanced accuracy 60.9%), and 25.2% with the top 3 (64.7%). 44 original questions had no candidates and are left out. Compared with the schema detector it is much better on column synonyms (38.2% against 11.0% recall) and worse on the table-level kinds, and it rarely names the right pair. The two catch different cases, so combining them is the obvious next step (not run yet).
