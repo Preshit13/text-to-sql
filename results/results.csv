@@ -43,3 +43,39 @@ linking,spider_dev,schema_view_vote_4_fullgen,execution_accuracy,70.99,2026-12-0
 linking,spider_dev,schema_view_vote_4_fullgen,execution_success_rate,96.23,2026-12-07,"4 schema views but the full-schema view comes from the full-schema generator; run by Harsh on Modal (roberta-base linker + Qwen2.5-Coder-0.5B LoRA generator, seed 42); vote re-run locally with approach3_linking/views.py; predictions in outputs/approach3"
 linking,spider_dev,schema_view_vote_4_fullgen,spider_official_execution_accuracy,73.00,2026-12-07,"4 schema views but the full-schema view comes from the full-schema generator; run by Harsh on Modal (roberta-base linker + Qwen2.5-Coder-0.5B LoRA generator, seed 42); vote re-run locally with approach3_linking/views.py; predictions in outputs/approach3"
 linking,spider_dev,schema_view_vote_4_fullgen,exact_match,66.60,2026-12-07,"4 schema views but the full-schema view comes from the full-schema generator; run by Harsh on Modal (roberta-base linker + Qwen2.5-Coder-0.5B LoRA generator, seed 42); vote re-run locally with approach3_linking/views.py; predictions in outputs/approach3"
+qwen,spider_dev,prompting_only,execution_accuracy,59.48,2026-12-08,Qwen3-1.7B no training; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,prompting_only,execution_success_rate,90.33,2026-12-08,Qwen3-1.7B no training; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,prompting_only,spider_official_execution_accuracy,62.20,2026-12-08,Qwen3-1.7B no training; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,prompting_only,exact_match,33.90,2026-12-08,Qwen3-1.7B no training; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,prompting_only+self_correction,execution_accuracy,60.83,2026-12-08,Qwen3-1.7B no training; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,prompting_only+self_correction,execution_success_rate,94.20,2026-12-08,Qwen3-1.7B no training; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,prompting_only+self_correction,spider_official_execution_accuracy,63.80,2026-12-08,Qwen3-1.7B no training; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,prompting_only+self_correction,exact_match,34.10,2026-12-08,Qwen3-1.7B no training; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft,execution_accuracy,72.44,2026-12-08,LoRA SFT on Spider+BIRD train; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft,execution_success_rate,95.36,2026-12-08,LoRA SFT on Spider+BIRD train; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft,spider_official_execution_accuracy,74.50,2026-12-08,LoRA SFT on Spider+BIRD train; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft,exact_match,71.00,2026-12-08,LoRA SFT on Spider+BIRD train; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft+self_correction,execution_accuracy,72.82,2026-12-08,LoRA SFT on Spider+BIRD train; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft+self_correction,execution_success_rate,96.03,2026-12-08,LoRA SFT on Spider+BIRD train; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft+self_correction,spider_official_execution_accuracy,74.90,2026-12-08,LoRA SFT on Spider+BIRD train; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft+self_correction,exact_match,71.40,2026-12-08,LoRA SFT on Spider+BIRD train; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft_dpo,execution_accuracy,74.37,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft_dpo,execution_success_rate,96.71,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft_dpo,spider_official_execution_accuracy,76.00,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft_dpo,exact_match,71.70,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft_dpo+self_correction,execution_accuracy,74.95,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft_dpo+self_correction,execution_success_rate,97.39,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft_dpo+self_correction,spider_official_execution_accuracy,76.50,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,spider_dev,sft_dpo+self_correction,exact_match,72.10,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,bird_dev,prompting_only,execution_accuracy,26.53,2026-12-08,Qwen3-1.7B no training; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,bird_dev,prompting_only,execution_success_rate,63.95,2026-12-08,Qwen3-1.7B no training; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,bird_dev,prompting_only+self_correction,execution_accuracy,29.34,2026-12-08,Qwen3-1.7B no training; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,bird_dev,prompting_only+self_correction,execution_success_rate,73.73,2026-12-08,Qwen3-1.7B no training; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,bird_dev,sft,execution_accuracy,44.20,2026-12-08,LoRA SFT on Spider+BIRD train; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,bird_dev,sft,execution_success_rate,84.68,2026-12-08,LoRA SFT on Spider+BIRD train; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,bird_dev,sft+self_correction,execution_accuracy,45.11,2026-12-08,LoRA SFT on Spider+BIRD train; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,bird_dev,sft+self_correction,execution_success_rate,87.22,2026-12-08,LoRA SFT on Spider+BIRD train; run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,bird_dev,sft_dpo,execution_accuracy,48.44,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,bird_dev,sft_dpo,execution_success_rate,89.96,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,bird_dev,sft_dpo+self_correction,execution_accuracy,49.54,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+qwen,bird_dev,sft_dpo+self_correction,execution_success_rate,92.44,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml

@@ -1,0 +1,49 @@
+# Approach 1: Qwen3-1.7B, LoRA SFT on Spider + BIRD train, then DPO from execution feedback.
+# This file records the settings of the final model and is what approach1_qwen/model.py reads
+# for inference. The training scripts take the same values as command line flags:
+#
+#   python -m approach1_qwen.train_sft --train spider_train,bird_train --out sft_all
+#   python -m approach1_qwen.train_sft --train spider_train,bird_train --fold 0 --out sft_all_fold0   # and --fold 1
+#   python -m approach1_qwen.generate --data spider_train,bird_train --adapters sft_all_fold0 --fold 0 \
+#          --num_candidates 8 --temperature 1.0 --out cands_fold0                                      # and fold 1
+#   python -m approach1_qwen.build_dpo_pairs --cands cands_fold0,cands_fold1 --out pairs_all
+#   python -m approach1_qwen.train_dpo --sft sft_all --pairs pairs_all --beta 0.5 --lr 1e-5 --out dpo_plain
+#   python -m approach1_qwen.generate --data spider_dev --adapters sft_all,dpo_plain --out dpo_plain__spider_dev
+#   python -m approach1_qwen.self_correct_run --data spider_dev --adapters sft_all,dpo_plain \
+#          --pred dpo_plain__spider_dev --out dpo_plain__spider_dev__sc
+
+experiment_name: qwen_spiderbird_sft_dpo
+approach: qwen
+dataset: spider
+train_datasets: [spider, bird]
+model_checkpoint: Qwen/Qwen3-1.7B
+seed: 42
+
+# LoRA adapters in checkpoints/ (git-ignored), merged in this order
+adapters: [sft_all, dpo_plain]
+
+sft:
+  lora_rank: 32
+  lora_alpha: 64
+  lora_dropout: 0.05
+  learning_rate: 2.0e-4
+  lr_scheduler_type: cosine
+  warmup_ratio: 0.05
+  num_epochs: 3
+  max_tokens_per_batch: 7000   # batches are cut by padded token count, not by a fixed size
+  loss: cross-entropy on the SQL tokens only
+
+dpo:
+  candidates_per_question: 8
+  candidate_temperature: 1.0
+  folds: 2                     # each question is sampled from the SFT model that did not see its database
+  pairs: 12497
+  beta: 0.5
+  learning_rate: 1.0e-5
+  num_epochs: 1
+  lora_rank: 32                # a new adapter on top of the merged SFT model
+
+inference:
+  sample_temperature: 0.8      # for candidates after the first (greedy) one
+  max_new_tokens: 300
+  self_correction_attempts: 2

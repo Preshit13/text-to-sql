@@ -163,3 +163,23 @@ python -m shared.eval_ambiguity --detector candidates --candidates outputs/appro
 | all | 3,046 | 0.609 | 41.2% | 16.7% | 54.6% |
 
 It flags 19.4% of the original questions by mistake with the top 2 candidates (balanced accuracy 60.9%), and 25.2% with the top 3 (64.7%). 44 original questions had no candidates and are left out. Compared with the schema detector it is much better on column synonyms (38.2% against 11.0% recall) and worse on the table-level kinds, and it rarely names the right pair. The two catch different cases, so combining them is the obvious next step (not run yet).
+
+## Self-correction loop (`shared/self_correction.py`)
+
+Runs the generated SQL and reacts when it fails (error or timeout; an empty result counts only with `empty_is_failure=True`). Owner: Harsh.
+
+```python
+from shared.self_correction import self_correct
+sql, attempts = self_correct(model, question, db_id, db_path, evidence)
+```
+
+- **reprompt:** the model gets its failed query and the error and writes a new one, at most 2 times. Used when the model has a `repair(question, db_id, failed_sql, error, evidence)` method. Approach 1 has one.
+- **fallback:** the model is asked for several candidates and the first one that runs is used. Works with every `TextToSQLModel`, so T5 and approach 3 go through this one.
+
+`attempts` lists every query tried and what went wrong with it. For a whole predictions file that already has a `candidates` list per question:
+
+```bash
+python -m shared.self_correction --pred outputs/x.jsonl --dataset spider --split dev --out outputs/x__sc.jsonl
+```
+
+Approach 1 has a batched GPU version of the reprompt strategy in `approach1_qwen/self_correct_run.py`. On dev it adds 0.6 points on Spider and 1.1 on BIRD to the SFT + DPO model (rows `sft_dpo+self_correction` in `results/results.csv`).
