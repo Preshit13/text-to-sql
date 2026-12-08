@@ -29,11 +29,16 @@ small SQL generator (question + pruned schema [+ BIRD evidence]) ──► SQL
 | `classifier.py` | The linking classifier: training pairs, training, scoring every table and column |
 | `prune.py` | `pick(scores, schema, tau_t, tau_c)`: scores to a `{table: [columns]}` subset for `serialize_schema(subset=...)`, and linking quality |
 | `views.py` | Schema-view voting: run several predictions per question, keep the answer most of them agree on |
+| `generator.py` | The SQL generator: prompt building, LoRA training, generation (greedy, then samples) |
+| `model.py` | `LinkingTextToSQL`, the `TextToSQLModel` subclass that runs classifier, pruning, and generator |
+| `error_analysis.py` | Compares settings question by question: linking vs. generator errors, what voting fixes |
 | `tests/` | pytest tests; none of them needs a model or a GPU |
+
+Configs: `configs/linking_spiderbird_qwen05b.yaml` (the main pipeline) and `configs/linking_spiderbird_fullschema.yaml` (the full-schema ablation). Their header comments give the full train / predict / score commands.
 
 `classifier.py`, `prune.py`, and `views.py` are ported from Harsh's code to the repo's modules (`common.paths`, `common.schema`, `eval.sql_exec`, and `labels.py` for the labels). The method and settings are his. `views.py` was checked against his runs: on Spider dev it reproduces all three vote results (70.02, 70.99, 69.54).
 
-Not here yet: the **generator** and an end-to-end `TextToSQLModel` (`model.py`). Harsh's generator reuses his approach 1 training and prompt code (`approach1_qwen`), which is not in the repo yet. The checkpoints (linker about 500 MB, each generator adapter about 140 MB) are on Harsh's Modal volume.
+`generator.py` and `model.py` are written for the repo, with Harsh's generator settings but the repo's schema format (`common.schema.serialize_schema`) and its own prompt. So **the reported numbers below come from Harsh's runs, not from this code**, and his trained adapters don't plug in as is. The code has been run end to end with tiny random models (training, prediction, `LinkingTextToSQL.predict`), but not trained for real; that needs a GPU (about 40 minutes for the classifier and 10 for the generator on an A10G). Harsh's checkpoints (linker about 500 MB, each generator adapter about 140 MB) are on his Modal volume.
 
 ## Method
 
@@ -68,7 +73,7 @@ Execution accuracy (%), single run, seed 42. Spider dev numbers were re-scored w
 | Gold tables and columns (oracle) | 74.0 | 50.2 |
 
 - Linking helps on Spider (+4.3) and not on BIRD (-1.0).
-- With gold links the 0.5B generator reaches 74.0 / 50.2, close to approach 1's 1.7B model, so **the linker is the bottleneck**, not the generator. On BIRD dev, accuracy is 37.1% when the pruned schema keeps everything the gold query needs and 19.2% when it misses something.
+- With gold links the 0.5B generator reaches 74.0 / 50.2, close to approach 1's 1.7B model (74.4 / 48.4, Harsh's numbers). Imperfect linking costs 8.2 points on Spider dev and 17.6 on BIRD dev against gold links, so on BIRD **the linker is the main bottleneck**. On Spider, most remaining errors are the generator's (see the error analysis below). On BIRD dev, accuracy is 37.1% when the pruned schema keeps everything the gold query needs and 19.2% when it misses something.
 
 ### Schema-view voting (extra experiment)
 
@@ -103,6 +108,17 @@ Where the gain comes from (dev, Spider / BIRD):
 - Agreement works as a confidence score: when all 4 views agree the answer is right 88.1% (Spider dev) and 66.5% (BIRD dev) of the time.
 - Did not work: using one view when the tight and loose views keep the same tables ("linker is sure") and four otherwise gives 67.1 / 35.8 with 1.9 / 2.4 queries per question. Linker certainty doesn't predict whether the query is right.
 - Related work: XiYan-SQL (arXiv 2507.04701), N-rep (arXiv 2505.14174), and RSL-SQL (arXiv 2411.00073) also generate from several schema versions, with large models and an LLM selector. What is tested here is narrower: whether schema-view diversity is a better use of a fixed query budget than sampling diversity for a small generator. Not a claim to be first.
+
+### Error analysis (Spider dev)
+
+`python -m approach3_linking.error_analysis --data spider_dev` runs every setting on the same questions:
+
+- **Linking or generator?** Of the 354 questions the linked setting gets wrong, 114 (32%) are right with gold links (linking errors) and 240 (68%) are wrong either way (generator errors). The other way round, 29 questions are right only with the linked schema.
+- **Linking vs. full schema:** 120 questions are right only with the linked schema, 76 only with the full schema (net +44).
+- **A typical linking error:** with gold links the generator writes `stadium.name` and `stadium.average`; with the linked schema it invents `Stadium_Name` and `avg`, which suggests the pruning dropped those columns (the per-question linker scores were not kept, so this is inferred). With gold links, "no such column" errors drop from 95 to 45.
+- **Wrong answers that run:** 246 of the 354 wrong answers run and return the wrong rows; 108 don't run (95 "no such column", 10 "no such table"). 40 of the 108 failures are on one database (`car_1`).
+- **Voting** fixes 45 questions and breaks 1.
+- **By difficulty** (easy / medium / hard / extra): linked 82.3 / 67.3 / 55.7 / 47.6, views 87.9 / 71.1 / 58.0 / 53.0, 7B 93.1 / 76.2 / 72.4 / 62.0.
 
 ### Caveats
 
