@@ -6,7 +6,7 @@ Final experiment results, committed to the repo.
 
 | column     | meaning                                                                      |
 |------------|------------------------------------------------------------------------------|
-| `approach` | `qwen`, `t5`, or `linking`                                                   |
+| `approach` | `qwen`, `t5`, or `linking`; `reference` for the untrained larger model      |
 | `dataset`  | `spider` or `bird`                                                           |
 | `setting`  | the configuration, e.g. `base`, `+retrieval`, `+self_correction`             |
 | `metric`   | e.g. `execution_accuracy`, `exact_match`                                     |
