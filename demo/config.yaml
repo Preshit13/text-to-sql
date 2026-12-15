@@ -12,9 +12,9 @@
 #   trained_on   optional, shown as a hint in the UI
 #   enabled      false shows the model as "coming soon" and it can't be selected
 #
-# The first enabled model is the default. To add the Spider + BIRD T5 model once
-# outputs/t5_spiderbird_retrieval/best exists, set `enabled: true` on its entry below.
-# Its config has retrieval enabled, so the app also shows which tables retrieval kept.
+# The first enabled model is the default. The Spider + BIRD T5 model's config has
+# retrieval enabled (adaptive: tables are dropped only when the schema doesn't fit in
+# 512 tokens), so the app also shows which tables retrieval kept.
 
 models:
   - id: t5-spider
@@ -33,7 +33,7 @@ models:
     config: configs/t5_spiderbird_retrieval.yaml
     checkpoint: outputs/t5_spiderbird_retrieval/best
     trained_on: [spider, bird]
-    enabled: false
+    enabled: true
 
   - id: qwen-sft-dpo
     name: Qwen 1.7B (SFT + DPO)
