@@ -79,3 +79,9 @@ qwen,bird_dev,sft_dpo,execution_accuracy,48.44,2026-12-08,SFT then DPO (12497 pa
 qwen,bird_dev,sft_dpo,execution_success_rate,89.96,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
 qwen,bird_dev,sft_dpo+self_correction,execution_accuracy,49.54,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
 qwen,bird_dev,sft_dpo+self_correction,execution_success_rate,92.44,2026-12-08,SFT then DPO (12497 pairs beta 0.5 lr 1e-5); run by Harsh on Modal; config configs/qwen_spiderbird_sft_dpo.yaml
+t5,spider_dev,spiderbird_retrieval_selfcorrect_off,execution_accuracy,55.61,2026-12-15,"flan-t5-base, Spider+BIRD, adaptive retrieval, best checkpoint epoch 10"
+t5,spider_dev,spiderbird_retrieval_selfcorrect_off,execution_success_rate,72.73,2026-12-15,"flan-t5-base, Spider+BIRD, adaptive retrieval, best checkpoint epoch 10"
+t5,spider_dev,spiderbird_retrieval_selfcorrect_off,spider_official_execution_accuracy,56.50,2026-12-15,"flan-t5-base, Spider+BIRD, adaptive retrieval, best checkpoint epoch 10"
+t5,spider_dev,spiderbird_retrieval_selfcorrect_off,exact_match,54.00,2026-12-15,"flan-t5-base, Spider+BIRD, adaptive retrieval, best checkpoint epoch 10"
+t5,bird_dev,spiderbird_retrieval_selfcorrect_off,execution_accuracy,15.91,2026-12-15,"flan-t5-base, Spider+BIRD, adaptive retrieval, best checkpoint epoch 10"
+t5,bird_dev,spiderbird_retrieval_selfcorrect_off,execution_success_rate,37.55,2026-12-15,"flan-t5-base, Spider+BIRD, adaptive retrieval, best checkpoint epoch 10"
