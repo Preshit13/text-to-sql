@@ -12,6 +12,9 @@ Approach 2: full fine-tuning of an encoder-decoder model, **FLAN-T5-base** (`goo
 | `train.py` | Fine-tunes all parameters with `Seq2SeqTrainer`. It generates SQL for the val split (greedy) at each evaluation and scores it with `eval.evaluate`, then keeps the checkpoint with the best **execution accuracy**. Supports `--resume` and `--smoke`. |
 | `model.py` | `T5TextToSQL`, the `TextToSQLModel` implementation (`predict`, plus `predict_batch` for speed). |
 | `predict.py` | Predicts a whole split, writes the predictions JSONL, and scores it with `eval.evaluate`. |
+| `self_correction.py` | Execution-guided selection for T5: the first beam candidate that runs (fallback), then error-guided, schema-grounded repair of the candidates when none runs. Why not `shared/self_correction.py`: see "Fallback and self-correction" below. |
+| `eval_inference.py` | Predicts a split once with 4 beam candidates and writes one predictions file per setting (`spiderbird_retrieval_fallback`, `spiderbird_retrieval_selfcorrect_on`, and the no-fallback baseline). |
+| `error_analysis.py` | Error report for a predictions file: outcomes, error types, EX by joins and difficulty, unquoted names; `--baseline` compares two runs. |
 | `tests/` | pytest tests, with no network and no model downloads. |
 
 Configs:
@@ -219,6 +222,62 @@ python -m approach2_t5.predict --config configs/t5_spider_base.yaml \
 This writes `outputs/t5_spider_base/predictions/spider_dev.jsonl`, scores it with `eval.evaluate` (approach `t5`, setting `inference.setting` from the config, i.e. `base_selfcorrect_off`), and appends one row per metric to `results/results.csv`, with the checkpoint path in `notes`. Add `--no_save` to only print the scores. Decoding uses beam search with `inference.num_beams`.
 
 On a cloud machine `results/results.csv` changes in that clone only. Copy the new rows into your local checkout (or commit them from there) and open a PR as usual. Use val for tuning; run dev only for numbers you report.
+
+## Fallback and self-correction (Run B)
+
+`eval_inference.py` runs one beam search with 4 candidates per question and picks the SQL in one of these ways:
+
+| Setting | What is returned |
+|---------|------------------|
+| `spiderbird_retrieval_selfcorrect_off` | the first beam candidate, as `predict.py` (the existing results.csv rows) |
+| `spiderbird_retrieval_fallback` | the first candidate that runs; empty candidates are skipped; if none runs, the first |
+| `spiderbird_retrieval_selfcorrect_on` | the fallback; if no candidate runs, each candidate is repaired using its SQLite error and the schema (near-miss column or table name, alias of the table that has the column, backticks around names like `Free Meal Count (K-12)`), up to 3 errors in a row, and the first repaired query that runs is returned |
+
+`shared/self_correction.py` is not used because:
+- Its "reprompt" strategy needs a chat-style `model.repair(...)`, which T5 doesn't have, so for T5 it silently falls back to "fallback".
+- Its fallback counts an empty candidate as a query that runs (SQLite runs `""` without an error).
+- It decodes twice per question, with different beam widths.
+
+Appending the error to T5's input and decoding again was not tried: the model never saw such inputs in training, and each attempt costs another beam search. Repairs only make a query run, so their effect on EX has to be measured. Applied to the saved top-1 predictions alone, they raise EX from 55.61 to 57.64 (Spider dev) and from 15.91 to 18.32 (BIRD dev).
+
+`--limit N` writes `..._limitN.jsonl`, for quick local checks (`--device cpu`).
+
+### On Kaggle
+
+Use the notebook setup from "Kaggle" above (GPU on, the Spider + BIRD dataset added, data copied to `/tmp/data`), cloning a branch that has `eval_inference.py`. Add the Run B training notebook's saved output as an input, then:
+
+```bash
+!cp -r /kaggle/input/<run-b-version-output>/text-to-sql/outputs /kaggle/working/text-to-sql/
+!ls outputs/t5_spiderbird_retrieval/best
+!python -m pytest -q
+```
+
+```bash
+!python -m approach2_t5.eval_inference --config configs/t5_spiderbird_retrieval.yaml \
+    --checkpoint outputs/t5_spiderbird_retrieval/best --dataset spider --split dev --setting all --device cuda
+!python -m approach2_t5.eval_inference --config configs/t5_spiderbird_retrieval.yaml \
+    --checkpoint outputs/t5_spiderbird_retrieval/best --dataset bird --split dev --setting all --device cuda
+```
+
+`--setting all` writes the files of all three settings from one beam search (the baseline file should reproduce 55.61 / 15.91; it is not scored again below). To run one setting, pass its name instead. Then add the rows to `results/results.csv`:
+
+```bash
+!python -m eval.evaluate --pred outputs/t5_spiderbird_retrieval/predictions/spider_dev_spiderbird_retrieval_fallback.jsonl \
+    --dataset spider --split dev --approach t5 --setting spiderbird_retrieval_fallback \
+    --notes "flan-t5-base, Spider+BIRD, adaptive retrieval, 4 beams, first that runs"
+!python -m eval.evaluate --pred outputs/t5_spiderbird_retrieval/predictions/spider_dev_spiderbird_retrieval_selfcorrect_on.jsonl \
+    --dataset spider --split dev --approach t5 --setting spiderbird_retrieval_selfcorrect_on \
+    --notes "flan-t5-base, Spider+BIRD, adaptive retrieval, 4 beams, fallback + error-guided repair"
+!python -m eval.evaluate --pred outputs/t5_spiderbird_retrieval/predictions/bird_dev_spiderbird_retrieval_fallback.jsonl \
+    --dataset bird --split dev --approach t5 --setting spiderbird_retrieval_fallback \
+    --notes "flan-t5-base, Spider+BIRD, adaptive retrieval, 4 beams, first that runs"
+!python -m eval.evaluate --pred outputs/t5_spiderbird_retrieval/predictions/bird_dev_spiderbird_retrieval_selfcorrect_on.jsonl \
+    --dataset bird --split dev --approach t5 --setting spiderbird_retrieval_selfcorrect_on \
+    --notes "flan-t5-base, Spider+BIRD, adaptive retrieval, 4 beams, fallback + error-guided repair"
+!tail -n 12 results/results.csv
+```
+
+As with `predict.py`, the rows change `results/results.csv` in the Kaggle clone only: copy them into your local checkout.
 
 ## Tokenizer notes
 
