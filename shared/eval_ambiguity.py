@@ -37,6 +37,12 @@ tables.json format. ``--write-tables`` writes one entry per AmbiQT validation
 question, with the question's id as ``db_id``::
 
     python -m shared.eval_ambiguity --write-tables outputs/ambiqt_tables.json
+
+Both detectors together (flag when either flags; ``--combine both`` flags only when both do).
+The schema detector's threshold is tuned as above; questions without candidates are judged by
+the schema detector alone::
+
+    python -m shared.eval_ambiguity --detector combined --candidates outputs/cands.jsonl
 """
 
 from __future__ import annotations
@@ -56,6 +62,7 @@ from shared.ambiguity import (
     AmbiguityResult,
     CandidateAmbiguityDetector,
     SchemaAmbiguityDetector,
+    combine,
     names_only,
     schema_from_text,
 )
@@ -236,6 +243,26 @@ def run(detect: Callable[[Example], AmbiguityResult], examples: Sequence[Example
     return [detect(e) for e in examples]
 
 
+def tuned_schema_detector(args: argparse.Namespace, spider: dict[str, Schema]) -> SchemaAmbiguityDetector:
+    """Schema detector with its threshold tuned on AmbiQT train (or set by ``--threshold``)."""
+    from shared.retrieval import DEFAULT_EMBEDDING_MODEL, SentenceTransformerEmbedder
+
+    detector = SchemaAmbiguityDetector(SentenceTransformerEmbedder(args.model or DEFAULT_EMBEDDING_MODEL))
+    if args.threshold is not None:
+        detector.threshold = args.threshold
+        return detector
+    train = load_ambiqt("train")
+    rng = random.Random(42)
+    sample = [r for kind in KINDS
+              for r in rng.sample([x for x in train if x["kind"] == kind],
+                                  min(args.tune_per_type, sum(x["kind"] == kind for x in train)))]
+    tune = build_examples(sample, spider)
+    scores = [detector.score(e.question, e.schema)[0] for e in tune]
+    detector.threshold = best_threshold(scores, [e.ambiguous for e in tune])
+    print("tuned on %d AmbiQT train questions: threshold %.3f" % (len(tune), detector.threshold))
+    return detector
+
+
 # ---------------------------------------------------------------------------
 # Command line
 # ---------------------------------------------------------------------------
@@ -243,7 +270,7 @@ def run(detect: Callable[[Example], AmbiguityResult], examples: Sequence[Example
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Evaluate the ambiguity check on AmbiQT.")
-    parser.add_argument("--detector", choices=["schema", "candidates"], default="schema")
+    parser.add_argument("--detector", choices=["schema", "candidates", "combined"], default="schema")
     parser.add_argument("--threshold", type=float, help="skip tuning and use this threshold")
     parser.add_argument("--tune-per-type", type=int, default=500,
                         help="AmbiQT train questions per type used for tuning (seed 42)")
@@ -251,6 +278,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--model", default=None, help="schema detector: embedding model")
     parser.add_argument("--candidates", help="candidates detector: JSONL with id and candidates")
     parser.add_argument("--top-n", type=int, default=2, help="candidates detector: candidates compared")
+    parser.add_argument("--combine", choices=["either", "both"], default="either",
+                        help="combined detector: flag when either detector flags, or only when both do")
     parser.add_argument("--write-tables", metavar="PATH",
                         help="write AmbiQT validation schemas as tables.json and exit")
     args = parser.parse_args(argv)
@@ -268,24 +297,23 @@ def main(argv: list[str] | None = None) -> None:
     dev_ids = {(r["db_id"], r["question"]): r["id"] for r in read_jsonl(paths.jsonl_path("spider", "dev"))}
     examples = build_examples(validation, spider, dev_ids)
 
-    if args.detector == "schema":
-        from shared.retrieval import DEFAULT_EMBEDDING_MODEL, SentenceTransformerEmbedder
-
-        detector = SchemaAmbiguityDetector(SentenceTransformerEmbedder(args.model or DEFAULT_EMBEDDING_MODEL))
-        if args.threshold is None:
-            train = load_ambiqt("train")
-            rng = random.Random(42)
-            sample = [r for kind in KINDS
-                      for r in rng.sample([x for x in train if x["kind"] == kind],
-                                          min(args.tune_per_type, sum(x["kind"] == kind for x in train)))]
-            tune = build_examples(sample, spider)
-            scores = [detector.score(e.question, e.schema)[0] for e in tune]
-            detector.threshold = best_threshold(scores, [e.ambiguous for e in tune])
-            print("tuned on %d AmbiQT train questions: threshold %.3f" % (len(tune), detector.threshold))
-        else:
-            detector.threshold = args.threshold
+    if args.detector in ("schema", "combined"):
+        detector = tuned_schema_detector(args, spider)
         results = run(lambda e: detector.check(e.question, e.schema), examples)
-        report(examples, results, "schema detector on AmbiQT validation (threshold %.3f)" % detector.threshold)
+        if args.detector == "schema":
+            report(examples, results, "schema detector on AmbiQT validation (threshold %.3f)" % detector.threshold)
+            return
+        if not args.candidates:
+            parser.error("--detector combined needs --candidates")
+        candidates = {r["id"]: r["candidates"] for r in read_jsonl(args.candidates)}
+        missing = sum(e.id not in candidates for e in examples)
+        if missing:
+            print("note: %d questions have no candidates and are judged by the schema detector alone" % missing)
+        cand = CandidateAmbiguityDetector(top_n=args.top_n)
+        merged = [combine(r, cand.check(e.schema, candidates.get(e.id, [])), detector.threshold, cand.threshold,
+                          args.combine) for e, r in zip(examples, results)]
+        report(examples, merged, "combined detector (%s) on AmbiQT validation (schema threshold %.3f, top %d)"
+               % (args.combine, detector.threshold, args.top_n))
     else:
         if not args.candidates:
             parser.error("--detector candidates needs --candidates")
