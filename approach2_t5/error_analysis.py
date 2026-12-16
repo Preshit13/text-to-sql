@@ -5,10 +5,17 @@ Run from the repo root::
     python -m approach2_t5.error_analysis \
         --pred outputs/t5_spider_base/predictions/spider_dev.jsonl --dataset spider --split dev \
         --config configs/t5_spider_base.yaml --checkpoint outputs/t5_spider_base/best \
-        [--regenerate 10] [--out report.json]
+        [--regenerate 10] [--out report.json] \
+        [--baseline other_run/predictions/spider_dev.jsonl --label "Run B" --baseline-label "Run A"]
 
 Sections of the report:
 
+0. Outcomes, scored exactly as eval.evaluate does (so EX matches results.csv): correct,
+   wrong result (the query ran but returned other rows), and execution errors by type;
+   EX and execution success by number of JOINs in the gold query (0 / 1 / 2+), and by
+   difficulty (Spider: official hardness; BIRD: the "difficulty" field).
+   With --baseline, the same numbers for a second predictions file side by side, plus how
+   many questions each run gets right that the other does not.
 1. Execution errors, grouped by type (no such column, no such table, syntax error, ...),
    with counts and example question / prediction / gold triples. "no such column"
    errors are split further: the column exists in a different table of the database
@@ -19,9 +26,13 @@ Sections of the report:
    missing "<" or ">" compared to gold, outputs at the max_target_length limit,
    repeated text, and characters in gold SQL or schema text that the tokenizer cannot
    represent (they become <unk>, which skip_special_tokens silently drops).
+   Also: predictions that use a table/column name needing quotes (spaces, parentheses,
+   dashes, e.g. BIRD's ``Free Meal Count (K-12)``) without backticks, and how many of
+   them run, and are correct, once those names are wrapped in backticks.
 3. Failure rates by database, by Spider difficulty (from dev.json "sql" and the
    official script's Evaluator.eval_hardness), and by whether the input was truncated
-   at max_input_length.
+   at max_input_length. If the config enables retrieval, inputs are built with
+   retrieval, as the model saw them.
 4. With --regenerate N: load the checkpoint once (CPU by default), regenerate N failing
    questions with approach2_t5.model.T5TextToSQL and compare with the saved predictions.
 
@@ -43,9 +54,8 @@ from typing import Any, Mapping, Sequence
 from common import paths
 from common.io_utils import read_jsonl
 from common.schema import load_schemas
-from eval.sql_exec import execute_sql
+from eval.evaluate import clean_sql, score_one
 
-EXEC_TIMEOUT = 30.0
 NUM_EXAMPLES = 3
 
 # Error message -> category. The first matching pattern wins.
@@ -132,14 +142,127 @@ def error_type(message: str) -> str:
     return "other: " + message[:60]
 
 
-def execute_all(rows: list[dict[str, Any]], dataset: str, split: str) -> None:
-    """Add "error" (None if the prediction ran) and "error_type" to each row."""
+def score_all(jobs: list[tuple[str, str, str]], workers: int = 1) -> list[dict[str, Any]]:
+    """eval.evaluate.score_one for each (db, pred_sql, gold_sql), in order."""
+    if workers > 1 and len(jobs) > 1:
+        from multiprocessing import Pool
+
+        with Pool(workers) as pool:
+            return pool.map(score_one, jobs, chunksize=8)
+    return [score_one(job) for job in jobs]
+
+
+def execute_all(rows: list[dict[str, Any]], dataset: str, split: str, workers: int = 1) -> None:
+    """Score each row as eval.evaluate does and add to it:
+
+    - "error": the prediction's execution error, None if it ran
+    - "error_type": the category of "error" (see ERROR_TYPES)
+    - "correct": same rows as the gold query
+    - "outcome": "correct", "wrong result" (ran, other rows) or "execution error"
+    """
+    jobs = [(paths.db_path(dataset, r["db_id"], split), clean_sql(r["pred_sql"]), r["gold_sql"])
+            for r in rows]
+    for r, s in zip(rows, score_all(jobs, workers)):
+        r["error"] = None if s["ran"] else s["error"]
+        r["error_type"] = error_type(r["error"]) if r["error"] else None
+        r["correct"] = bool(s["correct"])
+        r["outcome"] = "correct" if r["correct"] else ("wrong result" if s["ran"] else "execution error")
+
+
+def outcome_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Counts of correct / wrong result / execution error, and of each execution error type."""
+    outcomes = collections.Counter(r["outcome"] for r in rows)
+    types = collections.Counter(r["error_type"] for r in rows if r["error_type"])
+    n = len(rows) or 1
+    return {
+        "n": len(rows),
+        "execution_accuracy": 100 * outcomes["correct"] / n,
+        "execution_success_rate": 100 * (len(rows) - outcomes["execution error"]) / n,
+        "correct": outcomes["correct"],
+        "wrong result": outcomes["wrong result"],
+        "execution error": outcomes["execution error"],
+        "execution errors by type": dict(types.most_common()),
+    }
+
+
+_LITERAL = re.compile(r"'(?:[^']|'')*'")
+_JOIN = re.compile(r"\bJOIN\b", re.I)
+JOIN_BUCKETS = ["0 joins", "1 join", "2+ joins"]
+
+
+def join_bucket(sql: str) -> str:
+    """"0 joins", "1 join" or "2+ joins": JOIN keywords in ``sql`` (subqueries included)."""
+    n = len(_JOIN.findall(_LITERAL.sub("''", sql)))
+    return JOIN_BUCKETS[min(n, 2)]
+
+
+def ex_table(rows, key, order: Sequence[str] | None = None) -> list[dict[str, Any]]:
+    """EX and execution success per group; groups in ``order`` first, the rest sorted."""
+    groups: dict[str, list] = collections.defaultdict(list)
     for r in rows:
-        db = paths.db_path(dataset, r["db_id"], split)
-        sql = " ".join(r["pred_sql"].split()).rstrip(";").strip() or "SELECT"
-        _, err = execute_sql(db, sql, timeout=EXEC_TIMEOUT)
-        r["error"] = err
-        r["error_type"] = error_type(err) if err else None
+        groups[key(r)].append(r)
+    rank = {g: i for i, g in enumerate(order or [])}
+    table = []
+    for g in sorted(groups, key=lambda g: (rank.get(g, len(rank)), str(g))):
+        rs = groups[g]
+        table.append({
+            "group": g,
+            "n": len(rs),
+            "correct": sum(r["correct"] for r in rs),
+            "execution_accuracy": 100 * sum(r["correct"] for r in rs) / len(rs),
+            "execution_success_rate": 100 * sum(not r["error"] for r in rs) / len(rs),
+        })
+    return table
+
+
+def print_ex_table(title: str, tables: Mapping[str, list[dict[str, Any]]]) -> None:
+    """One EX table, or several runs' tables side by side (same groups)."""
+    print(f"\n{title}")
+    labels = list(tables)
+    header = f"  {'group':<14} {'n':>5}" + "".join(f" {lab + ' EX':>14} {lab + ' exec':>14}" for lab in labels)
+    print(header)
+    groups = [row["group"] for row in next(iter(tables.values()))]
+    for g in groups:
+        cells = [next((row for row in tables[lab] if row["group"] == g), None) for lab in labels]
+        n = next(c["n"] for c in cells if c)
+        line = f"  {str(g):<14} {n:>5}"
+        for c in cells:
+            line += (f" {c['execution_accuracy']:>13.1f}% {c['execution_success_rate']:>13.1f}%" if c
+                     else f" {'-':>14} {'-':>14}")
+        print(line)
+
+
+def print_outcomes(counts: Mapping[str, Mapping[str, Any]]) -> None:
+    """Outcome counts of one or more runs side by side."""
+    labels = list(counts)
+    print(f"  {'':<36}" + "".join(f" {lab:>12}" for lab in labels))
+    rows = [("EX %", "execution_accuracy", ".2f"), ("execution success %", "execution_success_rate", ".2f"),
+            ("correct", "correct", "d"), ("wrong result (ran, other rows)", "wrong result", "d"),
+            ("execution error", "execution error", "d")]
+    for title, key, fmt in rows:
+        print(f"  {title:<36}" + "".join(f" {format(counts[lab][key], fmt):>12}" for lab in labels))
+    types = sorted({t for c in counts.values() for t in c["execution errors by type"]},
+                   key=lambda t: -max(c["execution errors by type"].get(t, 0) for c in counts.values()))
+    for t in types:
+        print(f"    {shorten(t, 32):<34}" + "".join(
+            f" {counts[lab]['execution errors by type'].get(t, 0):>12}" for lab in labels))
+
+
+def compare_runs(rows: Sequence[Mapping[str, Any]], baseline: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """Question-level comparison of two scored runs on the same questions (matched by id)."""
+    base = {r["id"]: r for r in baseline}
+    both = [(r, base[r["id"]]) for r in rows if r["id"] in base]
+    return {
+        "questions": len(both),
+        "both correct": sum(r["correct"] and b["correct"] for r, b in both),
+        "only this run correct": sum(r["correct"] and not b["correct"] for r, b in both),
+        "only baseline correct": sum(b["correct"] and not r["correct"] for r, b in both),
+        "both wrong": sum(not r["correct"] and not b["correct"] for r, b in both),
+        "error fixed (baseline failed to execute, this run ran)": sum(
+            bool(b["error"]) and not r["error"] for r, b in both),
+        "error introduced (baseline ran, this run failed to execute)": sum(
+            bool(r["error"]) and not b["error"] for r, b in both),
+    }
 
 
 def column_error_kind(row: Mapping[str, Any], schema) -> str:
@@ -237,6 +360,82 @@ def surface_checks(rows, tokenizer, max_target_length: int) -> dict[str, dict[st
     return {k: dict(v) for k, v in checks.items()}, dict(examples)
 
 
+_QUOTED_SPAN = re.compile(r"`[^`]*`|\"[^\"]*\"|'(?:[^']|'')*'|\[[^\]]*\]")
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def names_needing_quotes(schema) -> list[str]:
+    """Table and column names of ``schema`` that SQLite only accepts quoted, longest first."""
+    names = {t.name for t in schema.tables} | {c.name for t in schema.tables for c in t.columns}
+    return sorted((n for n in names if not _PLAIN_NAME.fullmatch(n)), key=lambda n: (-len(n), n))
+
+
+def _segments(sql: str):
+    """``(text, quoted)`` pieces of ``sql``: quoted identifiers and string literals vs the rest."""
+    pos = 0
+    for m in _QUOTED_SPAN.finditer(sql):
+        yield sql[pos : m.start()], False
+        yield m.group(0), True
+        pos = m.end()
+    yield sql[pos:], False
+
+
+def _names_pattern(names: Sequence[str]) -> re.Pattern | None:
+    if not names:
+        return None
+    # Longest first, so "Enrollment (K-12)" wins over a shorter name it contains.
+    alternatives = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    return re.compile(rf"(?<![\w`\"\[])(?:{alternatives})(?![\w`\"\]])", re.I)
+
+
+def unquoted_names(sql: str, names: Sequence[str]) -> list[str]:
+    """Occurrences of ``names`` in ``sql`` outside backticks, double quotes, brackets and literals."""
+    pattern = _names_pattern(names)
+    if pattern is None:
+        return []
+    return [m for text, quoted in _segments(sql) if not quoted for m in pattern.findall(text)]
+
+
+def quote_names(sql: str, names: Sequence[str]) -> str:
+    """``sql`` with every unquoted occurrence of ``names`` wrapped in backticks."""
+    pattern = _names_pattern(names)
+    if pattern is None:
+        return sql
+    return "".join(text if quoted else pattern.sub(lambda m: f"`{m.group(0)}`", text)
+                   for text, quoted in _segments(sql))
+
+
+def unquoted_name_analysis(rows, schemas, dataset: str, split: str, workers: int = 1) -> dict[str, Any]:
+    """Predictions that use a name needing quotes without them, and what quoting would fix.
+
+    Adds "unquoted_names" to the rows where it finds some. Only names that exist in the
+    schema are found; a misspelled unquoted name is not.
+    """
+    names_by_db = {db: names_needing_quotes(s) for db, s in schemas.items()}
+    hits = []
+    for r in rows:
+        found = unquoted_names(r["pred_sql"], names_by_db.get(r["db_id"], []))
+        if found:
+            r["unquoted_names"] = found
+            hits.append(r)
+    failed = [r for r in hits if r["error"]]
+    jobs = [(paths.db_path(dataset, r["db_id"], split),
+             clean_sql(quote_names(r["pred_sql"], names_by_db[r["db_id"]])), r["gold_sql"]) for r in failed]
+    fixed = score_all(jobs, workers)
+    total_failed = sum(1 for r in rows if r["error"])
+    return {
+        "predictions with unquoted names": len(hits),
+        "of which failed to execute": len(failed),
+        "share of all execution failures %": 100 * len(failed) / (total_failed or 1),
+        "failed, by error type": dict(collections.Counter(r["error_type"] for r in failed).most_common()),
+        "run after adding backticks": sum(s["ran"] for s in fixed),
+        "correct after adding backticks": sum(bool(s["correct"]) for s in fixed),
+        "EX gain from adding backticks (points)": 100 * sum(bool(s["correct"]) for s in fixed) / (len(rows) or 1),
+        "most common names": dict(collections.Counter(
+            n for r in failed for n in set(r["unquoted_names"])).most_common(10)),
+    }
+
+
 def tokenizer_roundtrip(tokenizer, texts: Sequence[str]) -> tuple[int, collections.Counter, list[str]]:
     """How many texts do not survive encode -> decode, and which characters are lost."""
     from approach2_t5.modeling import DECODE_KWARGS
@@ -316,9 +515,20 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     parser.add_argument("--regenerate", type=int, default=0, help="regenerate N failing questions")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--out", help="also write the report as JSON")
+    parser.add_argument("--baseline", help="a second predictions file on the same split, compared side by side")
+    parser.add_argument("--label", default="this run", help="name of --pred in the comparison")
+    parser.add_argument("--baseline-label", default="baseline", help="name of --baseline in the comparison")
+    parser.add_argument("--workers", type=int, default=4, help="processes for running SQL")
     args = parser.parse_args(argv)
 
-    from approach2_t5.preprocess import SchemaOptions, SchemaTextBuilder, format_input, load_config
+    from approach2_t5.preprocess import (
+        RetrievalInputs,
+        RetrievalOptions,
+        SchemaOptions,
+        SchemaTextBuilder,
+        format_input,
+        load_config,
+    )
 
     config = load_config(args.config) if args.config else {}
     training = config.get("training") or {}
@@ -342,10 +552,59 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
 
         tokenizer, _ = load_tokenizer(args.checkpoint)
 
+    # ---- 0. outcomes, EX by joins and difficulty, comparison with a baseline
+    execute_all(rows, args.dataset, args.split, args.workers)
+    runs = {args.label: rows}
+    if args.baseline:
+        baseline_rows = load_rows(args.baseline, args.dataset, args.split)
+        execute_all(baseline_rows, args.dataset, args.split, args.workers)
+        runs[args.baseline_label] = baseline_rows
+
+    difficulty_order = None
+    if args.dataset == "bird":
+        difficulty_order = ["simple", "moderate", "challenging"]
+        for rs in runs.values():
+            for r in rs:
+                r["hardness"] = r.get("difficulty") or "unknown"
+    else:
+        hardness = spider_hardness(args.split)
+        gold_ids = [g["id"] for g in read_jsonl(paths.jsonl_path(args.dataset, args.split))]
+        if hardness is not None and len(hardness) == len(gold_ids):
+            difficulty_order = ["easy", "medium", "hard", "extra"]
+            index = dict(zip(gold_ids, hardness))
+            for rs in runs.values():
+                for r in rs:
+                    r["hardness"] = index[r["id"]]
+
+    print("=== 0. Outcomes (scored as eval.evaluate)")
+    counts = {label: outcome_counts(rs) for label, rs in runs.items()}
+    print_outcomes(counts)
+    report["outcomes"] = counts[args.label]
+    by_joins = {label: ex_table(rs, lambda r: join_bucket(r["gold_sql"]), JOIN_BUCKETS)
+                for label, rs in runs.items()}
+    report["by_joins"] = by_joins[args.label]
+    print_ex_table("EX by number of JOINs in the gold query", by_joins)
+    if difficulty_order:
+        by_difficulty = {label: ex_table(rs, lambda r: r["hardness"], difficulty_order)
+                         for label, rs in runs.items()}
+        report["by_difficulty"] = by_difficulty[args.label]
+        print_ex_table("EX by difficulty", by_difficulty)
+    if args.baseline:
+        comparison = compare_runs(rows, baseline_rows)
+        report["baseline"] = {
+            "pred": args.baseline, "label": args.baseline_label,
+            "outcomes": counts[args.baseline_label],
+            "by_joins": by_joins[args.baseline_label],
+            "by_difficulty": by_difficulty[args.baseline_label] if difficulty_order else None,
+            "comparison": comparison,
+        }
+        print(f"\n{args.label} vs {args.baseline_label}, question by question")
+        for k, v in comparison.items():
+            print(f"  {k:<60} {v:>5}")
+
     # ---- 1. execution errors
-    execute_all(rows, args.dataset, args.split)
     failed = [r for r in rows if r["error"]]
-    print(f"{len(rows)} predictions, {len(failed)} failed to execute "
+    print(f"\n{len(rows)} predictions, {len(failed)} failed to execute "
           f"({100 * len(failed) / len(rows):.2f}%), execution success {100 - 100 * len(failed) / len(rows):.2f}%")
 
     by_type = collections.defaultdict(list)
@@ -395,32 +654,45 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         for e in ex:
             print(f"       {shorten(e, 200)}")
 
+    unquoted = unquoted_name_analysis(rows, schemas, args.dataset, args.split, args.workers)
+    report["unquoted_names"] = unquoted
+    print("\n  names that need quotes (spaces, parentheses, ...) used without backticks:")
+    for k, v in unquoted.items():
+        print(f"    {k:<42} {v:.2f}" if isinstance(v, float) else f"    {k:<42} {v}")
+    for r in [r for r in rows if r.get("unquoted_names") and r["error"]][:NUM_EXAMPLES]:
+        print(f"       e.g. {shorten(r['pred_sql'], 160)}")
+
     # ---- 3. clustering
     print("\n=== 3. Where do failures cluster?")
     db_table = rate_table(rows, lambda r: r["db_id"])
     report["by_db"] = db_table
     print_rate_table("by database (top 15 by failures)", db_table, limit=15)
 
-    hardness = spider_hardness(args.split) if args.dataset == "spider" else None
-    if hardness is not None and len(hardness) == len(read_jsonl(paths.jsonl_path(args.dataset, args.split))):
-        index = {g["id"]: i for i, g in enumerate(read_jsonl(paths.jsonl_path(args.dataset, args.split)))}
-        for r in rows:
-            r["hardness"] = hardness[index[r["id"]]]
-        order = {"easy": 0, "medium": 1, "hard": 2, "extra": 3}
+    if difficulty_order:
+        order = {d: i for i, d in enumerate(difficulty_order)}
         hard_table = sorted(rate_table(rows, lambda r: r["hardness"]), key=lambda t: order.get(t[0], 9))
         report["by_hardness"] = hard_table
-        print_rate_table("by Spider difficulty", hard_table)
+        print_rate_table("by difficulty", hard_table)
 
     if tokenizer is not None:
         builder = SchemaTextBuilder(args.dataset, args.split, SchemaOptions.from_config(config))
-        texts = [format_input(r["question"], r["db_id"], builder(r["db_id"]), r.get("evidence")) for r in rows]
+        if config and RetrievalOptions.from_config(config).enabled:
+            # The inputs the model saw: only the tables retrieval kept.
+            retrieval = RetrievalInputs(args.dataset, args.split, config, tokenizer)
+            texts = retrieval.build(rows)
+            print(f"\n  {retrieval.summary()}")
+            input_kind = "after retrieval"
+        else:
+            texts = [format_input(r["question"], r["db_id"], builder(r["db_id"]), r.get("evidence"))
+                     for r in rows]
+            input_kind = "full schema"
         lengths = [len(ids) for ids in tokenizer(texts)["input_ids"]]
         for r, n in zip(rows, lengths):
             r["input_tokens"] = n
         trunc_table = rate_table(rows, lambda r: f"truncated (> {max_in})" if r["input_tokens"] > max_in
                                  else f"fits (<= {max_in})")
         report["by_truncation"] = trunc_table
-        print_rate_table("by input truncation", trunc_table)
+        print_rate_table(f"by input truncation ({input_kind})", trunc_table)
         print_rate_table("by number of tables in the database",
                          sorted(rate_table(rows, lambda r: f"{len(schemas[r['db_id']].tables):>2} tables"),
                                 key=lambda t: t[0]))
