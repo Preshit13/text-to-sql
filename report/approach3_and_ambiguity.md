@@ -27,7 +27,7 @@ Execution accuracy (%) on the dev sets:
 
 Exact match on Spider dev: 58.5 (full schema), 62.6 (linked), 64.5 (fallback), 72.2 (oracle).
 
-Linking helps on Spider (+4.3 points over the full schema) but not on BIRD (-1.0). The classifier keeps every gold table for 98.7% of Spider dev questions but only 92.3% of BIRD dev questions, and every gold column for 95.1% and 74.9%. BIRD's larger schemas and less literal column names make linking harder, and when the pruned schema misses something the generator can rarely recover (BIRD dev accuracy 37.1% when the pruned schema is complete, 19.2% when it is not). With gold links, the 0.5B generator reaches 74.0 / 50.2, close to the 1.7B model of Approach 1.
+Linking helps on Spider (+4.3 points over the full schema) but not on BIRD (-1.0). The classifier keeps every gold table for 98.7% of Spider dev questions but only 92.3% of BIRD dev questions, and every gold column for 95.1% and 74.9%. BIRD's larger schemas and less literal column names make linking harder, and when the pruned schema misses something the generator can rarely recover (BIRD dev accuracy 37.1% when the pruned schema is complete, 19.2% when it is not). With gold links, the 0.5B generator reaches 74.0 / 50.2, close to the 1.7B model of Approach 1 (74.4 / 48.4 with SFT + DPO).
 
 ### Schema-view voting
 
@@ -84,7 +84,18 @@ Candidates come from the Approach 1 model (8 samples at temperature 1.0, top 2 c
 
 ### Discussion
 
-The two detectors are complementary. The schema detector is strong on table-level ambiguity and usually names the right pair, but is at chance on column synonyms: embeddings judge true synonym pairs (`surname` / `family_name`) *less* similar than ordinary pairs (`first_name` / `last_name`), and only the question's meaning separates "either one" from "both needed". The candidate detector catches column synonyms far better (38.2% vs. 11.0% recall) because the model's samples actually split between the two columns, but it rarely names the right pair. Combining them is the natural next step; we did not run it.
+The two detectors are complementary. The schema detector is strong on table-level ambiguity and usually names the right pair, but is at chance on column synonyms: embeddings judge true synonym pairs (`surname` / `family_name`) *less* similar than ordinary pairs (`first_name` / `last_name`), and only the question's meaning separates "either one" from "both needed". The candidate detector catches column synonyms far better (38.2% vs. 11.0% recall) because the model's samples actually split between the two columns, but it rarely names the right pair.
+
+We therefore combined them: each score is divided by its own threshold, and the question is flagged when either detector flags it (`either`) or only when both do (`both`). The schema detector's pair is used when it flagged.
+
+| Combined | AUC | Recall | Right pair | False flags | Balanced accuracy |
+|---|--:|--:|--:|--:|--:|
+| Schema only | 0.720 | 45.3% | 80.9% | 14.1% | 65.6% |
+| Candidates only (top 2) | 0.609 | 41.2% | 16.7% | 19.4% | 60.9% |
+| Either | 0.721 | 66.3% | 60.7% | 28.3% | 69.0% |
+| Both | 0.625 | 20.3% | 79.1% | 4.3% | 58.0% |
+
+`Either` gives the best balanced accuracy and raises recall by 21 points (column synonyms 11.0% to 42.9%, table synonyms 67.5% to 82.0%), at the cost of twice the false flags. `Both` is the cautious choice when asking the user needlessly is expensive: it rarely flags an unambiguous question but misses most ambiguous ones. Which to use depends on how costly an unnecessary clarifying question is compared with a wrong answer.
 
 ## 3. Larger model reference
 
@@ -93,13 +104,15 @@ As a reference point for the three trained approaches, we ran an off-the-shelf l
 | Model | Trained? | Spider dev | BIRD dev |
 |-------|---|-----------:|---------:|
 | Qwen2.5-Coder-7B, zero-shot | no | 77.4 | 51.4 |
+| Ensemble: vote over the three approaches | yes | 77.3 | 50.1 |
 | Approach 1: Qwen3-1.7B, SFT + DPO + self-correction | yes | 75.0 | 49.5 |
 | Approach 3 with 4 schema views (0.5B generator) | yes | 71.0 | 39.8 |
+| Approach 2: FLAN-T5-base, Spider + BIRD, self-correction | yes | 67.2 | 29.4 |
 
-The untrained 7B model is ahead of all trained approaches, but by only 2.4 and 1.9 points over the 1.7B Approach 1 model, a model about four times smaller. Its exact match on Spider dev (56.4) is lower than Approach 3's (65.5 with views), even though its execution accuracy is higher: without fine-tuning, it writes correct queries in a different style from Spider's gold SQL.
+The untrained 7B model is ahead of every single trained approach, but by only 2.4 and 1.9 points over the 1.7B Approach 1 model, a model about four times smaller. A vote over the three trained approaches (Approach 1, Approach 2 with self-correction, Approach 3 with fallback) matches the 7B model on Spider dev and comes within 1.3 points on BIRD dev. Its exact match on Spider dev (56.4) is lower than Approach 3's (65.5 with views), even though its execution accuracy is higher: without fine-tuning, it writes correct queries in a different style from Spider's gold SQL.
 
 ## Who did what (for the contribution statement)
 
 To be checked with Harsh and Preshit before it goes into the report.
 
-Kanad planned Approach 3 and designed the ambiguity check, wrote the linking labels, the ambiguity detectors and their AmbiQT evaluation, ported the Approach 3 code into the repository, re-scored the Spider results, and wrote the error analysis. Harsh implemented and ran the Approach 3 training and experiments (classifier, generator, schema-view voting) and the 7B reference on his GPUs, and produced the Approach 1 candidates for the candidate detector. The repository's `generator.py` and `model.py` follow Harsh's settings but have not been trained; the reported Approach 3 numbers come from Harsh's runs.
+Kanad planned Approach 3 and designed the ambiguity check, wrote the linking labels, the ambiguity detectors and their AmbiQT evaluation, ported the Approach 3 code into the repository, re-scored the Spider results, and wrote the error analysis. Harsh implemented and ran the Approach 3 training and experiments (classifier, generator, schema-view voting) and the 7B reference on his GPUs, and produced the Approach 1 candidates for the candidate detector. The reported Approach 3 numbers come from Harsh's runs. `model.py` can load his checkpoints directly with his prompt format (`configs/linking_spiderbird_harsh.yaml`); the repository's own generator configuration (`configs/linking_spiderbird_qwen05b.yaml`) follows his settings but has not been trained.
