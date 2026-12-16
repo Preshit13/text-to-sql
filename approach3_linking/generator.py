@@ -275,6 +275,135 @@ class Generator:
         return [c[:num_candidates] for c in results]
 
 
+# ---------------------------------------------------------------------------
+# Harsh's prompt format, so his trained adapters load
+# ---------------------------------------------------------------------------
+
+
+def harsh_schema_text(db: Mapping, subset: Mapping[str, Sequence[str]] | None = None) -> str:
+    """Harsh's schema format (``approach1_qwen.schema.schema_text``: one CREATE TABLE line per
+    table, then a foreign-key comment), cut down to ``subset``.
+
+    ``db`` is a raw tables.json entry. ``subset`` is ``{table: [columns]}`` as ``prune.pick``
+    returns it (names matched case-insensitively; an empty list keeps every column). A foreign
+    key is shown only if both of its columns are kept.
+    """
+    from approach1_qwen.schema import quote, schema_text as full_text
+
+    if subset is None:
+        return full_text(db)
+    keep = {t.lower(): {c.lower() for c in cols} or None for t, cols in subset.items()}
+    tables, cols, types = db["table_names_original"], db["column_names_original"], db["column_types"]
+    pks = set()
+    for pk in db["primary_keys"]:
+        pks.update(pk if isinstance(pk, list) else [pk])
+
+    def kept(i):
+        ti, name = cols[i]
+        table = tables[ti].lower() if ti >= 0 else None
+        return table in keep and (keep[table] is None or name.lower() in keep[table])
+
+    lines = []
+    for t, table in enumerate(tables):
+        if table.lower() not in keep:
+            continue
+        parts = ["%s %s%s" % (quote(name), types[i], " primary key" if i in pks else "")
+                 for i, (ti, name) in enumerate(cols) if ti == t and kept(i)]
+        lines.append("CREATE TABLE %s (%s);" % (quote(table), ", ".join(parts)))
+    fks = ["%s.%s = %s.%s" % (quote(tables[cols[a][0]]), quote(cols[a][1]), quote(tables[cols[b][0]]), quote(cols[b][1]))
+           for a, b in db["foreign_keys"] if kept(a) and kept(b)]
+    if fks:
+        lines.append("-- foreign keys: " + ", ".join(fks))
+    return "\n".join(lines)
+
+
+class HarshGenerator:
+    """Harsh's trained generator (``Qwen2.5-Coder-0.5B-Instruct`` + his ``a3gen_noise`` adapter).
+
+    Model loading, the chat template (thinking off) and decoding are his approach 1 code
+    (``approach1_qwen``), so prompts and outputs match his runs: greedy first, then samples
+    at ``temperature`` with seed 0.
+    """
+
+    def __init__(self, base_model: str, adapter: str | None = None, max_new_tokens: int = 300,
+                 temperature: float = 0.7):
+        from approach1_qwen.generate import generate_sql
+        from approach1_qwen.modeling import load_model, load_tokenizer
+
+        self.tokenizer = load_tokenizer(base_model)
+        self.model = load_model([adapter] if adapter else [], base_model).eval()
+        self._generate_sql = generate_sql
+        self.max_new_tokens = max_new_tokens
+        self.temperature = temperature
+
+    def generate(self, messages: Sequence[list[dict]], num_candidates: int = 1, seed: int = 0) -> list[list[str]]:
+        """SQL candidates per prompt: the greedy query first, then distinct samples."""
+        import torch
+
+        prompts = [self.tokenizer.apply_chat_template(m, tokenize=False, add_generation_prompt=True,
+                                                      enable_thinking=False) for m in messages]
+        results = self._generate_sql(self.model, self.tokenizer, prompts, max_new_tokens=self.max_new_tokens)
+        if num_candidates > 1:
+            torch.manual_seed(seed)
+            extra = self._generate_sql(self.model, self.tokenizer, prompts, num_candidates - 1,
+                                       temperature=self.temperature, max_new_tokens=self.max_new_tokens)
+            results = [r + [s for s in e if s not in r] for r, e in zip(results, extra)]
+        return [r[:num_candidates] for r in results]
+
+
+def load_generator(config: Mapping, adapter: str | None = "from config"):
+    """The generator a config asks for: ``generator.prompt_format`` ``repo`` (default) or ``harsh``."""
+    g, inference = config["generator"], config.get("inference") or {}
+    if g.get("prompt_format", "repo") == "harsh":
+        return HarshGenerator(g["base_model"], g.get("checkpoint") if adapter == "from config" else adapter,
+                              inference.get("max_new_tokens", 300), inference.get("temperature", 0.7))
+    return Generator.from_config(config, adapter)
+
+
+class PromptBuilder:
+    """Schema text and chat messages for one question, in the format the generator was trained on.
+
+    ``generator.prompt_format: repo`` uses ``common.schema.serialize_schema`` with the config's
+    ``schema:`` options and this file's prompt; ``harsh`` uses Harsh's CREATE TABLE format and
+    his approach 1 prompt (``approach1_qwen.prompt``).
+    """
+
+    def __init__(self, config: Mapping, dataset: str, split: str):
+        self.format = (config.get("generator") or {}).get("prompt_format", "repo")
+        if self.format not in ("repo", "harsh"):
+            raise ValueError("unknown generator.prompt_format " + self.format)
+        self.options = config.get("schema") or {}
+        self.dataset, self.split = dataset, split
+        self.raw = None
+        if self.format == "harsh":
+            from approach1_qwen.schema import load_schemas as load_raw
+
+            self.raw = load_raw(dataset, split)
+
+    def schema(self, schema: Schema, subset: Mapping[str, Sequence[str]] | None) -> str:
+        if self.format == "harsh":
+            return harsh_schema_text(self.raw[schema.db_id], subset)
+        from common import paths
+
+        return schema_text(schema, subset, self.options, db_path=paths.db_path(self.dataset, schema.db_id, self.split))
+
+    def messages(self, question: str, schema: str, evidence: str | None = None) -> list[dict[str, str]]:
+        if self.format == "harsh":
+            from approach1_qwen.prompt import build_messages as harsh_messages
+
+            return harsh_messages(question, schema, evidence)
+        return build_messages(question, schema, evidence)
+
+
+def correction_messages(messages: list[dict], failed_sql: str, error: str) -> list[dict[str, str]]:
+    """Messages asking the model to fix a failed query (same wording as approach 1's self-correction)."""
+    return messages + [
+        {"role": "assistant", "content": failed_sql},
+        {"role": "user", "content": "That query failed.\n" + error + "\nWrite a corrected SQLite query. "
+                                    "Reply with the SQL only."},
+    ]
+
+
 def predict(args: argparse.Namespace, config: Mapping) -> None:
     """Predictions file (id, pred_sql, candidates) for a split, with the config's inference schema."""
     from approach3_linking.classifier import load_split
@@ -288,6 +417,7 @@ def predict(args: argparse.Namespace, config: Mapping) -> None:
     scores = {r["id"]: r["scores"] for r in read_jsonl(args.scores)} if mode == "linked" else {}
     if mode == "linked" and not scores:
         raise SystemExit("--scores is needed for the linked schema")
+    builder = PromptBuilder(config, *args.data.split("_", 1))
     messages = []
     for row in rows:
         schema = schemas[row["db_id"]]
@@ -298,9 +428,8 @@ def predict(args: argparse.Namespace, config: Mapping) -> None:
             subset = gold_subset(row["gold_sql"], schema)
         else:
             subset = None
-        messages.append(build_messages(row["question"], schema_text(schema, subset, config.get("schema") or {}),
-                                       row.get("evidence")))
-    generator = Generator.from_config(config, adapter=args.adapter or "from config")
+        messages.append(builder.messages(row["question"], builder.schema(schema, subset), row.get("evidence")))
+    generator = load_generator(config, adapter=args.adapter or "from config")
     n = args.num_candidates or inference.get("num_candidates", 1)
     out = []
     for b in range(0, len(rows), args.batch):

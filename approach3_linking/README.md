@@ -30,15 +30,20 @@ small SQL generator (question + pruned schema [+ BIRD evidence]) ──► SQL
 | `prune.py` | `pick(scores, schema, tau_t, tau_c)`: scores to a `{table: [columns]}` subset for `serialize_schema(subset=...)`, and linking quality |
 | `views.py` | Schema-view voting: run several predictions per question, keep the answer most of them agree on |
 | `generator.py` | The SQL generator: prompt building, LoRA training, generation (greedy, then samples) |
-| `model.py` | `LinkingTextToSQL`, the `TextToSQLModel` subclass that runs classifier, pruning, and generator |
+| `model.py` | `LinkingTextToSQL`, the `TextToSQLModel` subclass that runs classifier, pruning, and generator; `repair()` for the self-correction loop and `linked_tables()` for the demo |
 | `error_analysis.py` | Compares settings question by question: linking vs. generator errors, what voting fixes |
 | `tests/` | pytest tests; none of them needs a model or a GPU |
 
-Configs: `configs/linking_spiderbird_qwen05b.yaml` (the main pipeline) and `configs/linking_spiderbird_fullschema.yaml` (the full-schema ablation). Their header comments give the full train / predict / score commands.
+Configs: `configs/linking_spiderbird_harsh.yaml` (Harsh's trained checkpoints), `configs/linking_spiderbird_qwen05b.yaml` (the pipeline trained with the repo's own prompt), and `configs/linking_spiderbird_fullschema.yaml` (the full-schema ablation). Their header comments give the full train / predict / score commands.
 
 `classifier.py`, `prune.py`, and `views.py` are ported from Harsh's code to the repo's modules (`common.paths`, `common.schema`, `eval.sql_exec`, and `labels.py` for the labels). The method and settings are his. `views.py` was checked against his runs: on Spider dev it reproduces all three vote results (70.02, 70.99, 69.54).
 
-`generator.py` and `model.py` are written for the repo, with Harsh's generator settings but the repo's schema format (`common.schema.serialize_schema`) and its own prompt. So **the reported numbers below come from Harsh's runs, not from this code**, and his trained adapters don't plug in as is. The code has been run end to end with tiny random models (training, prediction, `LinkingTextToSQL.predict`), but not trained for real; that needs a GPU (about 40 minutes for the classifier and 10 for the generator on an A10G). Harsh's checkpoints (linker about 500 MB, each generator adapter about 140 MB) are on his Modal volume.
+**The reported numbers below come from Harsh's runs.** `generator.prompt_format` decides which prompt the generator gets:
+
+- `harsh`: Harsh's CREATE TABLE schema text (`approach1_qwen/schema.py`, cut down to the kept tables and columns by `generator.harsh_schema_text`) and his approach 1 prompt and decoding (`approach1_qwen/prompt.py`, `generate.py`). This is what his `a3gen_noise` adapter was trained on, so his checkpoints load with `configs/linking_spiderbird_harsh.yaml`. His linker uses the same input text as `classifier.py`, so `linker_all` loads as is. Put both folders in `checkpoints/`. The cut-down schema text was rebuilt from his full-schema format; the check in the config's header (predictions should match his `a3gen_noise__a3linkB` files) confirms it once the checkpoints are here.
+- `repo`: the repo's schema format (`common.schema.serialize_schema`) and `generator.py`'s own prompt, for training from scratch with `configs/linking_spiderbird_qwen05b.yaml` (GPU: about 40 minutes for the classifier and 10 for the generator on an A10G).
+
+Both paths have been run end to end with tiny random models (training, prediction, `LinkingTextToSQL.predict`, and `shared.self_correction` re-prompting through `repair`), but neither has run with real checkpoints in this repo yet. Harsh's checkpoints (linker about 500 MB, generator adapter about 140 MB) are on his Modal volume.
 
 ## Method
 
