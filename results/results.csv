@@ -85,3 +85,27 @@ t5,spider_dev,spiderbird_retrieval_selfcorrect_off,spider_official_execution_acc
 t5,spider_dev,spiderbird_retrieval_selfcorrect_off,exact_match,54.00,2026-12-15,"flan-t5-base, Spider+BIRD, adaptive retrieval, best checkpoint epoch 10"
 t5,bird_dev,spiderbird_retrieval_selfcorrect_off,execution_accuracy,15.91,2026-12-15,"flan-t5-base, Spider+BIRD, adaptive retrieval, best checkpoint epoch 10"
 t5,bird_dev,spiderbird_retrieval_selfcorrect_off,execution_success_rate,37.55,2026-12-15,"flan-t5-base, Spider+BIRD, adaptive retrieval, best checkpoint epoch 10"
+t5,spider_dev,spiderbird_1024_selfcorrect_off,execution_accuracy,59.28,2026-12-05,"T5 run C: flan-t5-base, Spider+BIRD, 1024 tokens, 4 beams; run by Harsh on Modal"
+t5,spider_dev,spiderbird_1024_selfcorrect_off,execution_success_rate,78.72,2026-12-05,"T5 run C: flan-t5-base, Spider+BIRD, 1024 tokens, 4 beams; run by Harsh on Modal"
+t5,spider_dev,spiderbird_1024_selfcorrect_off,spider_official_execution_accuracy,60.80,2026-12-05,"T5 run C: flan-t5-base, Spider+BIRD, 1024 tokens, 4 beams; run by Harsh on Modal"
+t5,spider_dev,spiderbird_1024_selfcorrect_off,exact_match,57.20,2026-12-05,"T5 run C: flan-t5-base, Spider+BIRD, 1024 tokens, 4 beams; run by Harsh on Modal"
+t5,spider_dev,spiderbird_1024_fallback,execution_accuracy,65.09,2026-12-05,T5 run C: first of 4 beams that runs; run by Harsh
+t5,spider_dev,spiderbird_1024_fallback,execution_success_rate,88.39,2026-12-05,T5 run C: first of 4 beams that runs; run by Harsh
+t5,spider_dev,spiderbird_1024_fallback,spider_official_execution_accuracy,66.30,2026-12-05,T5 run C: first of 4 beams that runs; run by Harsh
+t5,spider_dev,spiderbird_1024_fallback,exact_match,61.90,2026-12-05,T5 run C: first of 4 beams that runs; run by Harsh
+ensemble,spider_dev,qwen+t5_runC_fallback+linking_fallback,execution_accuracy,77.27,2026-12-05,vote over the result rows of the three approaches; run by Harsh
+ensemble,spider_dev,qwen+t5_runC_fallback+linking_fallback,execution_success_rate,99.23,2026-12-05,vote over the result rows of the three approaches; run by Harsh
+ensemble,spider_dev,qwen+t5_runC_fallback+linking_fallback,spider_official_execution_accuracy,78.50,2026-12-05,vote over the result rows of the three approaches; run by Harsh
+ensemble,spider_dev,qwen+t5_runC_fallback+linking_fallback,exact_match,73.40,2026-12-05,vote over the result rows of the three approaches; run by Harsh
+t5,bird_dev,spiderbird_1024_selfcorrect_off,execution_accuracy,22.10,2026-12-05,"T5 run C: flan-t5-base, Spider+BIRD, 1024 tokens, 4 beams; run by Harsh on Modal"
+t5,bird_dev,spiderbird_1024_selfcorrect_off,execution_success_rate,46.74,2026-12-05,"T5 run C: flan-t5-base, Spider+BIRD, 1024 tokens, 4 beams; run by Harsh on Modal"
+t5,bird_dev,spiderbird_1024_fallback,execution_accuracy,26.92,2026-12-05,T5 run C: first of 4 beams that runs; run by Harsh
+t5,bird_dev,spiderbird_1024_fallback,execution_success_rate,60.82,2026-12-05,T5 run C: first of 4 beams that runs; run by Harsh
+ensemble,bird_dev,qwen+t5_runC_fallback+linking_fallback,execution_accuracy,50.13,2026-12-05,vote over the result rows of the three approaches; run by Harsh
+ensemble,bird_dev,qwen+t5_runC_fallback+linking_fallback,execution_success_rate,98.96,2026-12-05,vote over the result rows of the three approaches; run by Harsh
+t5,spider_dev,spiderbird_1024_selfcorrect_on,execution_accuracy,67.21,2026-12-16,T5 run C: approach2_t5/self_correction.py from branch t5-next on the saved 4 beams; run by Harsh
+t5,spider_dev,spiderbird_1024_selfcorrect_on,execution_success_rate,92.84,2026-12-16,T5 run C: approach2_t5/self_correction.py from branch t5-next on the saved 4 beams; run by Harsh
+t5,spider_dev,spiderbird_1024_selfcorrect_on,spider_official_execution_accuracy,68.60,2026-12-16,T5 run C: approach2_t5/self_correction.py from branch t5-next on the saved 4 beams; run by Harsh
+t5,spider_dev,spiderbird_1024_selfcorrect_on,exact_match,62.90,2026-12-16,T5 run C: approach2_t5/self_correction.py from branch t5-next on the saved 4 beams; run by Harsh
+t5,bird_dev,spiderbird_1024_selfcorrect_on,execution_accuracy,29.40,2026-12-16,T5 run C: approach2_t5/self_correction.py from branch t5-next on the saved 4 beams; run by Harsh
+t5,bird_dev,spiderbird_1024_selfcorrect_on,execution_success_rate,70.14,2026-12-16,T5 run C: approach2_t5/self_correction.py from branch t5-next on the saved 4 beams; run by Harsh
