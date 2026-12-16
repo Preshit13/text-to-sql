@@ -100,7 +100,7 @@ The recommended setting for T5 is the adaptive 512 budget. On BIRD dev it beats 
 
 ## Ambiguity check (`shared/ambiguity.py`)
 
-Flags a question that fits more than one reading of the schema and writes a clarifying question to ask the user, such as `Did you mean "artist" or "performer"?`, instead of guessing. Two detectors return the same `AmbiguityResult` (`ambiguous`, `score`, `alternatives`, `clarification`):
+Flags a question that fits more than one reading of the schema and writes a clarifying question to ask the user, such as `Did you mean "artist" or "performer"?`, instead of guessing. Two detectors, and `combine()` which joins them, return the same `AmbiguityResult` (`ambiguous`, `score`, `alternatives`, `clarification`):
 
 - **`SchemaAmbiguityDetector`** needs no text-to-SQL model. Among the tables (and, separately, the columns) most similar to the question, it looks for two near-duplicates that match the question about equally well (within `margin`). Tables are compared as `name: columns`. Columns of the same table are compared by name, and columns of different tables together with their table name, so a name many tables share (`stadium.name`, `singer.name`) doesn't look like a duplicate. Key-like columns (`*_id`) are skipped. It uses the same embedder as retrieval.
 - **`CandidateAmbiguityDetector`** works with any `TextToSQLModel`. It asks for the top `top_n` SQL candidates, reduces each to the tables and columns it uses (`approach3_linking.labels.extract_links`), and flags the question when they differ. The clarification asks about the first difference.
@@ -124,6 +124,7 @@ if result.ambiguous:
 ```bash
 python -m shared.eval_ambiguity --detector schema
 python -m shared.eval_ambiguity --detector candidates --candidates outputs/cands.jsonl
+python -m shared.eval_ambiguity --detector combined --candidates outputs/cands.jsonl --combine either
 ```
 
 AmbiQT keeps Spider's questions word for word and makes the *schema* ambiguous: column synonyms (`artist_name` / `performer_name`), table synonyms (`artist` / `performer`), a table split in two (`singer` + `singer_country`), and an extra table of precomputed aggregates (`singer_age.avg_age`). Positives are the 3,046 AmbiQT validation questions on their ambiguous schemas. Negatives are the same 992 distinct questions on the original Spider schemas, names only, since AmbiQT's schemas have no types or keys. The schema detector's threshold is tuned on AmbiQT train (500 questions per type, seed 42) for the best recall minus false positive rate. Best F1 would flag almost everything, because AmbiQT has about three ambiguous questions per original one.
@@ -162,7 +163,23 @@ python -m shared.eval_ambiguity --detector candidates --candidates outputs/appro
 | precomputed aggregates | 101 | 0.616 | 42.6% | 37.2% | 51.5% |
 | all | 3,046 | 0.609 | 41.2% | 16.7% | 54.6% |
 
-It flags 19.4% of the original questions by mistake with the top 2 candidates (balanced accuracy 60.9%), and 25.2% with the top 3 (64.7%). 44 original questions had no candidates and are left out. Compared with the schema detector it is much better on column synonyms (38.2% against 11.0% recall) and worse on the table-level kinds, and it rarely names the right pair. The two catch different cases, so combining them is the obvious next step (not run yet).
+It flags 19.4% of the original questions by mistake with the top 2 candidates (balanced accuracy 60.9%), and 25.2% with the top 3 (64.7%). 44 original questions had no candidates and are left out. Compared with the schema detector it is much better on column synonyms (38.2% against 11.0% recall) and worse on the table-level kinds, and it rarely names the right pair. The two catch different cases.
+
+**Combined detector.** `combine()` (or `CombinedAmbiguityDetector`) runs both and joins them. Each score is divided by its own threshold (0.846 for the schema detector, 0.5 for the candidates), so both flag at 1.0. `either` flags when one of them flags (the larger score); `both` only when both do (the smaller score). The schema detector's pair is used for the clarification when it flagged, since it names the right pair far more often.
+
+```bash
+python -m shared.eval_ambiguity --detector combined --candidates outputs/approach3/ambiqt_candidates.jsonl --combine either
+```
+
+| Ambiguity type | n | AUC (either) | recall (either) | right pair (either) | recall (both) | right pair (both) |
+|----------------|--:|----:|-------:|-----------:|-------:|-----------:|
+| column synonyms | 1,240 | 0.609 | 42.9% | 16.0% | 6.4% | 21.5% |
+| table synonyms | 1,417 | 0.801 | 82.0% | 76.9% | 31.7% | 89.3% |
+| table split | 288 | 0.791 | 84.7% | 90.2% | 22.9% | 93.9% |
+| precomputed aggregates | 101 | 0.789 | 79.2% | 33.8% | 22.8% | 34.8% |
+| all | 3,046 | 0.721 | 66.3% | 60.7% | 20.3% | 79.1% |
+
+`either` flags 28.3% of the original questions by mistake, for a balanced accuracy of 69.0%: the best of the three, with recall up from 45.3% to 66.3%. The cost is twice the false flags of the schema detector and a lower right-pair rate, because the questions only the candidates catch come with the candidates' pair. `both` is the cautious setting: 4.3% false flags and 79.1% right pair, but it finds only 20.3% (balanced accuracy 58.0%). The 44 original questions without candidates are judged by the schema detector alone.
 
 ## Self-correction loop (`shared/self_correction.py`)
 

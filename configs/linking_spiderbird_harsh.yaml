@@ -1,0 +1,39 @@
+# Approach 3 with Harsh's trained checkpoints (the runs behind the reported results).
+# Same pipeline as configs/linking_spiderbird_qwen05b.yaml, but the generator uses Harsh's prompt
+# and schema format (generator.prompt_format: harsh), so his adapter loads as trained.
+#
+# Put Harsh's checkpoint folders at checkpoints/linker_all and checkpoints/a3gen_noise (git-ignored).
+# Predictions for a whole split:
+#   python -m approach3_linking.classifier score --ckpt checkpoints/linker_all --data spider_dev \
+#       --out outputs/approach3/link_spider_dev.jsonl
+#   python -m approach3_linking.generator predict --config configs/linking_spiderbird_harsh.yaml \
+#       --data spider_dev --scores outputs/approach3/link_spider_dev.jsonl --out outputs/approach3/harsh_linked__spider_dev.jsonl
+# Check: those predictions should match outputs/approach3/a3gen_noise__a3linkB-spider_dev.jsonl (65.76).
+
+experiment_name: linking_spiderbird_harsh
+approach: linking
+dataset: spider
+seed: 42
+train_data: [spider_train, bird_train]
+
+classifier:
+  encoder: FacebookAI/roberta-base
+  checkpoint: checkpoints/linker_all
+
+pruning:
+  tau_t: 0.02
+  tau_c: 0.01
+  bridge: true
+
+generator:
+  base_model: Qwen/Qwen2.5-Coder-0.5B-Instruct
+  checkpoint: checkpoints/a3gen_noise
+  prompt_format: harsh # Harsh's CREATE TABLE schema text and approach 1 prompt
+  train_schema: noise # how Harsh's adapter was trained (gold + random extras)
+
+inference:
+  schema: linked
+  num_candidates: 1 # the first candidate is greedy, the rest are samples
+  temperature: 0.7
+  max_new_tokens: 300
+  setting: linked_schema

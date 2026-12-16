@@ -304,3 +304,54 @@ def test_ambiqt_tables_entries_load_as_schemas():
     assert schema.db_id == "ambiqt_tbl-split_0"
     assert [t.name for t in schema.tables] == ["singer", "singer_country"]
     assert [c.name for c in schema.tables[1].columns] == ["country"]
+
+
+# ---------------------------------------------------------------------------
+# Combined detector
+# ---------------------------------------------------------------------------
+
+
+def test_combine_flags_when_either_detector_flags():
+    from shared.ambiguity import AmbiguityResult, combine
+
+    schema_no = AmbiguityResult(False, 0.5)
+    cand_yes = AmbiguityResult(True, 1.0, ("singer.name", "singer.artist_name"), "Did you mean ...?")
+    merged = combine(schema_no, cand_yes, schema_threshold=0.8)
+    assert merged.ambiguous and merged.alternatives == ("singer.name", "singer.artist_name")
+    assert merged.score == 2.0   # 1.0 / 0.5, the larger normalised score
+    assert not combine(schema_no, cand_yes, 0.8, rule="both").ambiguous
+    assert not combine(schema_no, AmbiguityResult(False, 0.0), 0.8).ambiguous
+
+
+def test_combine_prefers_the_schema_detector_pair():
+    from shared.ambiguity import AmbiguityResult, combine
+
+    schema_yes = AmbiguityResult(True, 0.9, ("artist", "performer"), 'Did you mean "artist" or "performer"?')
+    cand_yes = AmbiguityResult(True, 1.0, ("singer.name", None), "?")
+    merged = combine(schema_yes, cand_yes, 0.8)
+    assert merged.alternatives == ("artist", "performer")
+    assert merged.clarification == 'Did you mean "artist" or "performer"?'
+    with pytest.raises(ValueError):
+        combine(schema_yes, cand_yes, 0.8, rule="any")
+
+
+def test_combined_detector_check_model():
+    from shared.ambiguity import AmbiguityResult, CandidateAmbiguityDetector, CombinedAmbiguityDetector
+
+    class FakeSchemaDetector:
+        threshold = 0.8
+
+        def check(self, question, schema, evidence=None):
+            return AmbiguityResult(False, 0.1)
+
+    class FakeModel:
+        def predict(self, question, db_id, evidence=None, num_candidates=1):
+            self.asked = num_candidates
+            return ["SELECT artist_name FROM singer", "SELECT performer_name FROM singer"]
+
+    model = FakeModel()
+    combined = CombinedAmbiguityDetector(FakeSchemaDetector(), CandidateAmbiguityDetector(top_n=2))
+    result = combined.check_model(model, "Names?", "d", COLUMN_SYNONYMS)
+    assert model.asked == 2
+    assert result.ambiguous   # the schema detector didn't flag it, the candidates did
+    assert result.alternatives == ("singer.artist_name", "singer.performer_name")

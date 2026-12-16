@@ -334,3 +334,62 @@ class CandidateAmbiguityDetector:
         """Ask ``model`` for ``top_n`` candidates and compare them."""
         candidates = model.predict(question, db_id, evidence=evidence, num_candidates=self.top_n)
         return self.check(schema, candidates)
+
+
+# ---------------------------------------------------------------------------
+# Both detectors together
+# ---------------------------------------------------------------------------
+
+
+def combine(
+    schema_result: AmbiguityResult,
+    candidate_result: AmbiguityResult,
+    schema_threshold: float,
+    candidate_threshold: float = 0.5,
+    rule: str = "either",
+) -> AmbiguityResult:
+    """Merge the two detectors' results for one question.
+
+    The detectors catch different cases (the schema detector table-level ambiguity, the
+    candidate detector column synonyms), so by default a question is flagged when *either*
+    flags it; ``rule="both"`` flags only when both do. Each score is divided by its
+    detector's threshold, so 1.0 means "at the threshold" on both scales, and the combined
+    score is the larger one (the smaller one for ``"both"``). The alternatives and the
+    clarifying question come from the schema detector when it flagged the question, since
+    it names the right pair far more often, otherwise from the candidate detector.
+    """
+    if rule not in ("either", "both"):
+        raise ValueError("rule must be 'either' or 'both'")
+    scores = (schema_result.score / schema_threshold, candidate_result.score / candidate_threshold)
+    if rule == "either":
+        ambiguous, score = schema_result.ambiguous or candidate_result.ambiguous, max(scores)
+    else:
+        ambiguous, score = schema_result.ambiguous and candidate_result.ambiguous, min(scores)
+    if not ambiguous:
+        return AmbiguityResult(ambiguous=False, score=score)
+    source = schema_result if schema_result.ambiguous else candidate_result
+    return AmbiguityResult(ambiguous=True, score=score, alternatives=source.alternatives,
+                           clarification=source.clarification)
+
+
+class CombinedAmbiguityDetector:
+    """Runs a :class:`SchemaAmbiguityDetector` and a :class:`CandidateAmbiguityDetector` and
+    merges their results with :func:`combine`."""
+
+    def __init__(self, schema_detector: SchemaAmbiguityDetector, candidate_detector: CandidateAmbiguityDetector,
+                 rule: str = "either"):
+        self.schema_detector = schema_detector
+        self.candidate_detector = candidate_detector
+        self.rule = rule
+
+    def check(self, question: str, schema: Schema, candidates: Sequence[str],
+              evidence: str | None = None) -> AmbiguityResult:
+        return combine(self.schema_detector.check(question, schema, evidence),
+                       self.candidate_detector.check(schema, candidates),
+                       self.schema_detector.threshold, self.candidate_detector.threshold, self.rule)
+
+    def check_model(self, model: TextToSQLModel, question: str, db_id: str, schema: Schema,
+                    evidence: str | None = None) -> AmbiguityResult:
+        """Ask ``model`` for the candidate detector's ``top_n`` candidates, then check both ways."""
+        candidates = model.predict(question, db_id, evidence=evidence, num_candidates=self.candidate_detector.top_n)
+        return self.check(question, schema, candidates, evidence)
